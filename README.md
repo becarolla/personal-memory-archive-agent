@@ -2,7 +2,7 @@
 
 > **一句话安装（复制给 Agent，或发给另一台电脑）**
 >
-> 请把 `https://github.com/becarolla/personal-memory-archive-agent.git` 克隆到临时目录，运行其中的 `scripts/install.ps1` 安装到我的用户目录，然后把 `bin\paq.cmd` 的绝对路径、技能入口和卸载命令告诉我；不要覆盖我已有的配置，不要创建示例个人档案，不要读取我的私人数据。
+> 请把 `https://github.com/becarolla/personal-memory-archive-agent.git` 克隆到临时目录，运行其中的 `scripts/install.ps1` 安装到我的用户目录并注册 Codex 用户技能 `~/.agents/skills/personal-memory-archive`，然后把 `bin\paq.cmd` 的绝对路径、技能路径和卸载命令告诉我；不要覆盖我已有的配置，不要创建示例个人档案，不要读取我的私人数据。
 >
 > 仓库是**公开**的，可匿名读取；许可证为 **MIT**。
 >
@@ -20,24 +20,37 @@ git clone https://github.com/becarolla/personal-memory-archive-agent.git $src
 & "$src\scripts\install.ps1"
 ```
 
-默认安装到 `%LOCALAPPDATA%\personal-memory-archive`。安装器会打印实际路径；重复运行会更新代码并保留已有 `data\`，冲突文件先备份为 `*.bak-时间戳`。不会自动初始化数据库，也不会创建示例档案。
+默认安装到 `%LOCALAPPDATA%\personal-memory-archive`，并写一个**用户级 Codex 技能**到
+`%USERPROFILE%\.agents\skills\personal-memory-archive\SKILL.md`（跨工作区可发现，新开
+Codex 会话生效）。安装器会打印实际路径；重复运行会更新代码并保留已有 `data\`，冲突
+文件先备份为 `*.bak-时间戳`。不会自动初始化数据库，也不会创建示例档案。
 
-卸载（默认保留数据）：
+- 只用通用 Agent、不要用户级技能：运行 `scripts/install.ps1 -SkipCodexSkill`。
+- 默认技能名已被别的技能占用：安装器会拒绝覆盖，请用
+  `-CodexSkillName personal-memory-archive-<唯一后缀>`，或用 `-SkipCodexSkill`。
+- 自定义安装位置：`-InstallDir "<用户级空目录>"`；卸载命令以安装器打印的为准。
+
+卸载（**始终保留数据**，不提供自动删数据）：
 
 ```powershell
-& "$env:LOCALAPPDATA\personal-memory-archive\scripts\uninstall.ps1"
-# 如确认要连同本地数据一起删除：
-& "$env:LOCALAPPDATA\personal-memory-archive\scripts\uninstall.ps1" -RemoveData
+& "<安装目录>\scripts\uninstall.ps1" -InstallDir "<安装目录>"
 ```
+
+安装标记（`.personal-memory-archive-install.json`）记录本次安装拥有的文件和技能；
+卸载只删除哈希匹配的自有代码/技能文件，保留 `data\`、备份、陌生文件和用户修改过的
+文件，并且只清理空目录。需要删除数据时，请确认目录后**手动**处理。
 
 ## 支持的 Agent
 
-- **Codex CLI**：把本目录作为工作目录，Codex 会读取根 `AGENTS.md`；按其中的约定使用
-  `bin\paq.cmd` 和 `.agents\skills\personal-archive\SKILL.md`。
+- **Codex CLI**：安装器默认写用户级技能
+  `%USERPROFILE%\.agents\skills\personal-memory-archive\SKILL.md`；该 wrapper 指向安装
+  目录的真实 `bin\paq.cmd`、`AGENTS.md` 和完整技能，新开 Codex 会话即可跨工作区发现。
+  安装目录根 `AGENTS.md` 也可供在安装目录启动的 Agent 使用。
 - **通用 Agent**：任何能读 `AGENTS.md`/`SKILL.md` 并执行 PowerShell 的 Agent 都可使用；
-  不要求装 DSH，不修改你的全局 Agent 配置。
-- 若 Agent 从其他工作目录启动，把安装器打印的 `bin\paq.cmd` 绝对路径和技能路径加入
-  该项目自己的 `AGENTS.md`（由你或你的 Agent 决定，安装器不代写）。
+  可加 `-SkipCodexSkill` 只装程序；不要求装 DSH，不修改 `~/.codex/AGENTS.md`、已有技能
+  或全局权限。
+- 若 Agent 从其他工作目录启动且没有用户级技能，把安装器打印的 `bin\paq.cmd` 绝对路径
+  和技能路径加入该项目自己的 `AGENTS.md`（由你/你的 Agent 决定，安装器不代写）。
 
 > 本次只验证安装、入口和技能文件可发现；未跑 Agent 模型端到端。
 
