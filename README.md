@@ -167,11 +167,13 @@ python -m personal_archive --home $env:PERSONAL_ARCHIVE_HOME init
 
 ## 回归测试
 
+发布源码仓库包含 `tests/`；安装副本默认不带测试。要在源码目录运行 55 项回归：
+
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-发布回归包含 55 项；本次安装只做轻量入口检查，未跑完整测试。
+本次安装只做轻量入口检查，未跑完整测试。
 
 ## License
 
