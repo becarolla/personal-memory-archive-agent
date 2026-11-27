@@ -1,0 +1,38 @@
+{
+  "candidate_id": "cand-example-prj-001",
+  "entry_id": "prj-example-campus-api",
+  "kind": "project",
+  "operation": "create",
+  "submitted_by": "agent-example",
+  "title": "校园活动报名 API（模拟）",
+  "organization": "青禾公益技术小组（模拟）",
+  "dates": {
+    "start": "2024-02",
+    "end": "2024-05"
+  },
+  "responsibilities": [
+    "实现报名接口、名额校验和错误码约定"
+  ],
+  "personal_contribution": [
+    "设计并实现 4 个 REST 接口",
+    "补充 18 个自动化测试"
+  ],
+  "team_results": [
+    "报名页面在模拟演练中支撑 300 次提交",
+    "上线检查清单被小组后续活动复用"
+  ],
+  "unknowns": [],
+  "sources": [
+    {
+      "source_id": "src-example-prj-portfolio",
+      "type": "demo",
+      "locator": "demo://simulated/portfolio/2024-campus-api#readme"
+    }
+  ],
+  "external": {
+    "summary": "为模拟的校园公益活动实现报名 API，覆盖名额校验、重复报名和部署回滚说明。",
+    "highlights": [
+      "4 个 REST 接口与 18 个自动化测试"
+    ]
+  }
+}

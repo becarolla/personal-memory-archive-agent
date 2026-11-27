@@ -1,0 +1,19 @@
+# 本地数据与测试产物：不进入 Git
+data/
+demo_data/
+manual_demo/
+.test-tmp/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 运行期锁、日志与本地环境
+**/.lock
+*.log
+*.bak-*
+.env
+.venv/
+venv/
+
