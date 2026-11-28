@@ -1,8 +1,11 @@
 [CmdletBinding()]
 param(
     [string]$InstallDir = '',
-    [string]$CodexSkillRoot = '',
-    [string]$CodexSkillName = 'personal-memory-archive',
+    [Alias('CodexSkillRoot')]
+    [string]$SkillRoot = '',
+    [Alias('CodexSkillName')]
+    [string]$SkillName = 'personal-memory-archive',
+    [switch]$InstallUserSkill,
     [switch]$SkipCodexSkill,
     [switch]$Quiet
 )
@@ -14,6 +17,13 @@ function Fail([string]$Message) { throw $Message }
 
 function Get-FullPath([string]$Path) {
     return [IO.Path]::GetFullPath($Path)
+}
+
+function Get-Prop($Object, [string]$Name) {
+    if ($null -eq $Object) { return $null }
+    $prop = $Object.PSObject.Properties[$Name]
+    if ($prop) { return $prop.Value }
+    return $null
 }
 
 function Test-ReparseAncestors([string]$Path) {
@@ -105,6 +115,7 @@ $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $MarkerName = '.personal-memory-archive-install.json'
 $MarkerPath = Join-Path $InstallDir $MarkerName
 $InstallId = [guid]::NewGuid().ToString()
+$oldMarker = $null
 
 if (Test-Path -LiteralPath $InstallDir) {
     if (-not (Test-Path -LiteralPath $InstallDir -PathType Container)) { Fail "InstallDir is not a directory: $InstallDir" }
@@ -115,9 +126,10 @@ if (Test-Path -LiteralPath $InstallDir) {
         }
     } else {
         try { $oldMarker = Get-Content -LiteralPath $MarkerPath -Raw | ConvertFrom-Json } catch { Fail "Invalid install marker: $MarkerPath" }
-        if ($oldMarker.tool -ne 'personal-memory-archive') { Fail "Marker is not owned by this tool: $MarkerPath" }
-        if ((Get-FullPath $oldMarker.install_dir) -ne $InstallDir) { Fail "Marker install_dir does not match: $MarkerPath" }
-        if ($oldMarker.install_id) { $InstallId = [string]$oldMarker.install_id }
+        if ((Get-Prop $oldMarker 'tool') -ne 'personal-memory-archive') { Fail "Marker is not owned by this tool: $MarkerPath" }
+        if ((Get-FullPath (Get-Prop $oldMarker 'install_dir')) -ne $InstallDir) { Fail "Marker install_dir does not match: $MarkerPath" }
+        $oldId = Get-Prop $oldMarker 'install_id'
+        if ($oldId) { $InstallId = [string]$oldId }
     }
 } else {
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
@@ -136,41 +148,88 @@ $relativeFiles = @(
 foreach ($file in (Get-ChildItem (Join-Path $SourceDir 'personal_archive') -File -Filter '*.py')) {
     $relativeFiles += 'personal_archive\' + $file.Name
 }
-foreach ($file in (Get-ChildItem (Join-Path $SourceDir 'examples') -File -Filter '*.json' -ErrorAction SilentlyContinue)) {
-    $relativeFiles += 'examples\' + $file.Name
-}
 $relativeFiles += '.agents\skills\personal-archive\SKILL.md'
 
-# Validate the user-skill target before copying code, so a conflict cannot leave a partial install.
-if (-not $SkipCodexSkill) {
-    if ([string]::IsNullOrWhiteSpace($CodexSkillRoot)) {
-        $CodexSkillRoot = Join-Path $env:USERPROFILE '.agents\skills'
+# Decide whether this run manages a user-level Agent skill.
+# Default is program-only: no ~/.agents write, no global config change.
+# A previous install that had a skill keeps it (and updates it) unless the caller says otherwise.
+if ($InstallUserSkill -and $SkipCodexSkill) {
+    Fail "Choose one: -InstallUserSkill (add/update a user-level skill) or -SkipCodexSkill (program only)."
+}
+$existingSkill = Get-Prop $oldMarker 'codex_skill'
+$installSkill = [bool]$InstallUserSkill
+if (-not $InstallUserSkill -and -not $SkipCodexSkill -and $existingSkill -and (Get-Prop $existingSkill 'dir')) {
+    $installSkill = $true
+}
+
+# Validate the skill target before copying code, so a conflict cannot leave a partial install.
+$skillPlan = $null
+if ($installSkill) {
+    if ([string]::IsNullOrWhiteSpace($SkillRoot)) {
+        $SkillRoot = Join-Path $env:USERPROFILE '.agents\skills'
     }
-    if ($CodexSkillName -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') {
-        Fail "CodexSkillName must be 1-64 chars: letters, digits, dot, underscore, hyphen."
+    if ($SkillName -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') {
+        Fail "SkillName must be 1-64 chars: letters, digits, dot, underscore, hyphen."
     }
-    $CodexSkillRoot = Get-FullPath $CodexSkillRoot
-    Test-ReparseAncestors $CodexSkillRoot
-    $skillDir = Join-Path $CodexSkillRoot $CodexSkillName
+    $SkillRoot = Get-FullPath $SkillRoot
+    Test-ReparseAncestors $SkillRoot
+    $skillDir = Join-Path $SkillRoot $SkillName
     $skillMarker = Join-Path $skillDir '.personal-memory-archive-skill.json'
     $skillFile = Join-Path $skillDir 'SKILL.md'
     if (Test-Path -LiteralPath $skillDir) {
         if (-not (Test-Path -LiteralPath $skillDir -PathType Container)) { Fail "Skill path is not a directory: $skillDir" }
         if (-not (Test-Path -LiteralPath $skillMarker)) {
-            $existingSkill = @(Get-ChildItem -LiteralPath $skillDir -Force)
-            if ($existingSkill.Count -gt 0) {
-                Fail "Refusing existing non-owned skill dir: $skillDir. Use -CodexSkillName <unique> or -SkipCodexSkill."
+            $existingSkillFiles = @(Get-ChildItem -LiteralPath $skillDir -Force)
+            if ($existingSkillFiles.Count -gt 0) {
+                Fail "Refusing existing non-owned skill dir: $skillDir. Use -SkillName <unique> or run a program-only install."
             }
         } else {
-            try { $oldSkill = Get-Content -LiteralPath $skillMarker -Raw | ConvertFrom-Json } catch { Fail "Invalid skill marker: $skillMarker" }
-            if ($oldSkill.tool -ne 'personal-memory-archive' -or (Get-FullPath $oldSkill.install_dir) -ne $InstallDir) {
+            try { $oldSkillMarker = Get-Content -LiteralPath $skillMarker -Raw | ConvertFrom-Json } catch { Fail "Invalid skill marker: $skillMarker" }
+            if ((Get-Prop $oldSkillMarker 'tool') -ne 'personal-memory-archive' -or (Get-FullPath (Get-Prop $oldSkillMarker 'install_dir')) -ne $InstallDir) {
                 Fail "Skill marker is not owned by this install: $skillMarker"
             }
         }
     }
+    $skillPlan = [pscustomobject]@{
+        dir = $skillDir
+        marker = $skillMarker
+        file = $skillFile
+    }
 }
 
 foreach ($relative in $relativeFiles) { Copy-Safe $relative }
+
+# Remove example/fixture files copied by earlier releases. Only files listed in the old
+# marker AND still hash-identical are deleted; user-modified files are kept and reported.
+$newFiles = @{}
+foreach ($relative in $relativeFiles) { $newFiles[$relative.ToLowerInvariant()] = $true }
+$prunedExamples = @()
+$keptExamples = @()
+$oldFiles = Get-Prop $oldMarker 'files'
+if ($oldFiles) {
+    foreach ($entry in @($oldFiles)) {
+        $relative = [string](Get-Prop $entry 'path')
+        if ([string]::IsNullOrWhiteSpace($relative)) { continue }
+        if ($newFiles.ContainsKey($relative.ToLowerInvariant())) { continue }
+        if ($relative -notmatch '(?i)^examples\\') { continue }
+        $full = Get-FullPath (Join-Path $InstallDir $relative)
+        if (-not (Test-UnderRoot $InstallDir $full)) { continue }
+        if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
+        $hash = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash
+        if ($hash -eq [string](Get-Prop $entry 'sha256')) {
+            Remove-Item -LiteralPath $full -Force
+            $prunedExamples += $relative
+        } else {
+            $keptExamples += $relative
+        }
+    }
+}
+$examplesDir = Join-Path $InstallDir 'examples'
+if (Test-Path -LiteralPath $examplesDir -PathType Container) {
+    if (@(Get-ChildItem -LiteralPath $examplesDir -Force).Count -eq 0) {
+        Remove-Item -LiteralPath $examplesDir -Force
+    }
+}
 
 $manifestFiles = @()
 foreach ($relative in $relativeFiles) {
@@ -184,37 +243,13 @@ foreach ($relative in $relativeFiles) {
 }
 
 $skillInfo = $null
-if (-not $SkipCodexSkill) {
-    if ([string]::IsNullOrWhiteSpace($CodexSkillRoot)) {
-        $CodexSkillRoot = Join-Path $env:USERPROFILE '.agents\skills'
-    }
-    if ($CodexSkillName -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$') {
-        Fail "CodexSkillName must be 1-64 chars: letters, digits, dot, underscore, hyphen."
-    }
-    $CodexSkillRoot = Get-FullPath $CodexSkillRoot
-    Test-ReparseAncestors $CodexSkillRoot
-    $skillDir = Join-Path $CodexSkillRoot $CodexSkillName
-    $skillMarker = Join-Path $skillDir '.personal-memory-archive-skill.json'
-    $skillFile = Join-Path $skillDir 'SKILL.md'
-    if (Test-Path -LiteralPath $skillDir) {
-        if (-not (Test-Path -LiteralPath $skillDir -PathType Container)) { Fail "Skill path is not a directory: $skillDir" }
-        if (-not (Test-Path -LiteralPath $skillMarker)) {
-            $existingSkill = @(Get-ChildItem -LiteralPath $skillDir -Force)
-            if ($existingSkill.Count -gt 0) {
-                Fail "Refusing existing non-owned skill dir: $skillDir. Use -CodexSkillName <unique> or -SkipCodexSkill."
-            }
-        } else {
-            try { $oldSkill = Get-Content -LiteralPath $skillMarker -Raw | ConvertFrom-Json } catch { Fail "Invalid skill marker: $skillMarker" }
-            if ($oldSkill.tool -ne 'personal-memory-archive' -or (Get-FullPath $oldSkill.install_dir) -ne $InstallDir) {
-                Fail "Skill marker is not owned by this install: $skillMarker"
-            }
-        }
-    } else {
-        New-Item -ItemType Directory -Path $skillDir -Force | Out-Null
+if ($skillPlan) {
+    if (-not (Test-Path -LiteralPath $skillPlan.dir)) {
+        New-Item -ItemType Directory -Path $skillPlan.dir -Force | Out-Null
     }
     $wrapper = @"
 ---
-name: $CodexSkillName
+name: $SkillName
 description: Read this skill before querying the local personal memory archive installed on this machine.
 ---
 # Personal Memory Archive
@@ -228,36 +263,49 @@ Use the read-only entry from any working directory. Do not read the archive whol
 For writes, use the management CLI candidate/review flow described in the full manual.
 This wrapper is generated by the installer; do not edit it by hand.
 "@
-    if (Test-Path -LiteralPath $skillFile) {
-        $oldText = (Get-Content -LiteralPath $skillFile -Raw).TrimStart([char]0xFEFF)
+    if (Test-Path -LiteralPath $skillPlan.file) {
+        $oldText = (Get-Content -LiteralPath $skillPlan.file -Raw).TrimStart([char]0xFEFF)
         $oldNormalized = ($oldText -replace "`r`n", "`n").TrimEnd()
         $newNormalized = ($wrapper -replace "`r`n", "`n").TrimEnd()
         if ($oldNormalized -ne $newNormalized) {
-            Copy-Item -LiteralPath $skillFile -Destination "$skillFile.bak-$Stamp" -Force
+            Copy-Item -LiteralPath $skillPlan.file -Destination "$($skillPlan.file).bak-$Stamp" -Force
         }
     }
-    Set-Content -LiteralPath $skillFile -Value $wrapper -Encoding UTF8
-    $wrapperHash = (Get-FileHash -LiteralPath $skillFile -Algorithm SHA256).Hash
+    Set-Content -LiteralPath $skillPlan.file -Value $wrapper -Encoding UTF8
+    $wrapperHash = (Get-FileHash -LiteralPath $skillPlan.file -Algorithm SHA256).Hash
     $skillMarkerObj = [pscustomobject]@{
         tool = 'personal-memory-archive'
         install_id = $InstallId
         install_dir = $InstallDir
-        skill_name = $CodexSkillName
-        skill_dir = $skillDir
+        skill_name = $SkillName
+        skill_dir = $skillPlan.dir
         skill_file_sha256 = $wrapperHash
     }
-    $skillMarkerObj | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $skillMarker -Encoding UTF8
+    $skillMarkerObj | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $skillPlan.marker -Encoding UTF8
     $skillInfo = [pscustomobject]@{
-        name = $CodexSkillName
-        dir = $skillDir
-        skill_file = $skillFile
-        marker = $skillMarker
+        name = $SkillName
+        dir = $skillPlan.dir
+        skill_file = $skillPlan.file
+        marker = $skillPlan.marker
+    }
+} elseif ($existingSkill -and (Get-Prop $existingSkill 'dir')) {
+    # Program-only run over an install that already had a skill: keep it as-is so
+    # uninstall can still clean it up, but do not rewrite it.
+    $skillInfo = $existingSkill
+    if (-not $Quiet) {
+        Write-Host "Kept existing user skill unchanged: $(Get-Prop $existingSkill 'skill_file')"
+    }
+}
+if ($existingSkill -and (Get-Prop $existingSkill 'dir') -and $skillPlan) {
+    $oldDir = Get-FullPath ([string](Get-Prop $existingSkill 'dir'))
+    if ($oldDir -ne $skillPlan.dir -and -not $Quiet) {
+        Write-Host "Warning: previous user skill at $oldDir is not managed by this run; remove it manually if unwanted."
     }
 }
 
 $manifest = [pscustomobject]@{
     tool = 'personal-memory-archive'
-    schema = 1
+    schema = 2
     install_id = $InstallId
     install_dir = $InstallDir
     files = $manifestFiles
@@ -270,12 +318,20 @@ if (-not $Quiet) {
     Write-Host "Installed: $InstallDir"
     Write-Host "Python: $versionText"
     Write-Host "Read-only entry: & `"$InstallDir\bin\paq.cmd`" personal search --keyword <word>"
-    Write-Host "Skill: $InstallDir\.agents\skills\personal-archive\SKILL.md"
-    if ($skillInfo) {
-        Write-Host "Codex user skill: $($skillInfo.skill_file)"
-        Write-Host "Start a new Codex session to pick up the user skill."
+    Write-Host "Skill manual: $InstallDir\.agents\skills\personal-archive\SKILL.md"
+    if ($skillPlan) {
+        Write-Host "User-level skill: $($skillInfo.skill_file)"
+        Write-Host "Start a new Agent session to pick up the user skill."
+    } elseif ($existingSkill -and (Get-Prop $existingSkill 'dir')) {
+        Write-Host "User-level skill: kept unchanged at $(Get-Prop $existingSkill 'skill_file')"
     } else {
-        Write-Host "Codex user skill: skipped (program-only install)."
+        Write-Host "User-level skill: not installed (program-only default; add -InstallUserSkill if your Agent reads ~/.agents/skills)."
+    }
+    if ($prunedExamples.Count -gt 0) {
+        Write-Host "Removed example files copied by an earlier release: $($prunedExamples -join ', ')"
+    }
+    if ($keptExamples.Count -gt 0) {
+        Write-Host "Kept modified example files (left untouched): $($keptExamples -join ', ')"
     }
     Write-Host "Data: $InstallDir\data (not created by the installer)"
     Write-Host "Uninstall: & `"$InstallDir\scripts\uninstall.ps1`" -InstallDir `"$InstallDir`""

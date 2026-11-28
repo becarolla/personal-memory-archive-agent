@@ -13,7 +13,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .demo import run_demo
 from .errors import ArchiveError, ValidationError
 from .render import (
     render_audit_markdown,
@@ -60,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--home",
         default=None,
-        help="数据目录；默认 data/（demo 默认 demo_data/），也可用 PERSONAL_ARCHIVE_HOME",
+        help="数据目录；默认 data/，也可用 PERSONAL_ARCHIVE_HOME",
     )
     parser.add_argument(
         "--format",
@@ -71,13 +70,6 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("init", help="初始化数据目录")
-
-    demo = sub.add_parser("demo", help="运行可重复的模拟演示")
-    demo.add_argument(
-        "--reset",
-        action="store_true",
-        help="删除带 .demo-store 标记的演示目录后重建",
-    )
 
     render = sub.add_parser("render", help="从权威 JSON 重新生成全部 Markdown 阅读文件")
 
@@ -225,8 +217,7 @@ def _result_markdown(result: dict[str, Any]) -> str:
 
 
 def _dispatch(args: argparse.Namespace) -> int:
-    default_home = "demo_data" if args.command == "demo" else "data"
-    home = _resolve_home(args.home, default_home)
+    home = _resolve_home(args.home, "data")
     service = ArchiveService(home)
     fmt = args.format
 
@@ -238,38 +229,6 @@ def _dispatch(args: argparse.Namespace) -> int:
             print(f"已初始化: {result['state_path']}")
         else:
             print(f"已存在，未覆盖: {result['state_path']}")
-        return 0
-
-    if args.command == "demo":
-        result = run_demo(home, reset=args.reset)
-        if fmt == "json":
-            _print_json(result)
-            return 0
-        print("# 个人档案库模拟演示")
-        print("")
-        print("> 全部为自造模拟资料；没有访问真实简历、聊天或凭据。")
-        print(f"> 演示目录：`{result['home']}`")
-        print("")
-        for index, step in enumerate(result["steps"], start=1):
-            duplicate = "（幂等重试）" if step.get("duplicate") else ""
-            if step["action"] == "submit":
-                print(
-                    f"{index}. 提交 {step['candidate_id']} -> 状态 "
-                    f"{step['status']}{duplicate}"
-                )
-            else:
-                print(
-                    f"{index}. 人工批准 {step['candidate_id']} -> 版本 "
-                    f"{step['version']}，{step['status']}{duplicate}"
-                )
-        print("")
-        print("## 新会话查询：经历（resume）")
-        print(render_query_markdown(result["queries"]["experience_resume"]))
-        print("## 新会话查询：项目（portfolio）")
-        print(render_query_markdown(result["queries"]["project_portfolio"]))
-        print("候选文件：")
-        for path in result["candidate_files"]:
-            print(f"- `{path}`")
         return 0
 
     if args.command == "render":

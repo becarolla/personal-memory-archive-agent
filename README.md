@@ -1,18 +1,29 @@
 # personal-memory-archive
 
-> **一句话安装（复制给 Agent，或发给另一台电脑）**
->
-> 请把 `https://github.com/becarolla/personal-memory-archive-agent.git` 克隆到临时目录，运行其中的 `scripts/install.ps1` 安装到我的用户目录并注册 Codex 用户技能 `~/.agents/skills/personal-memory-archive`，然后把 `bin\paq.cmd` 的绝对路径、技能路径和卸载命令告诉我；不要覆盖我已有的配置，不要创建示例个人档案，不要读取我的私人数据。
->
-> 仓库是**公开**的，可匿名读取；许可证为 **MIT**。
->
-> 依赖：Windows 10/11、Python 3.12、Git；不需要 pip/npm，不要求 DeepSeek Harness。
-> 安装器只从你刚克隆的已知仓库复制本地文件，不下载并执行任意远程脚本。
-> 详细步骤见 [INSTALL.md](INSTALL.md)。
+把个人经历、项目、技能和常用信息存成一份本地档案，让 AI Agent 需要时按需查询，而不是靠猜。
 
-## 安装（推荐）
+关键词：个人档案库 · AI Agent 记忆 · Agent 记忆库 · 本地知识库 · 离线知识管理 · 简历素材管理 · Windows 本地工具
 
-从任意空目录执行：
+> **安装（复制这一句给 Agent，或发给另一台电脑）**
+>
+> 请帮我安装 https://github.com/becarolla/personal-memory-archive-agent
+
+公开仓库，MIT 许可；Windows 10/11 + Python 3.12 + Git，不需要 pip/npm。安装器只在你刚克隆到本机的已知文件之间复制：默认不写任何全局/用户级配置，不初始化数据库，不创建示例数据，不跑测试。
+
+## 它做什么
+
+把「已审核的事实」和「待审核的候选」分开：
+
+- **查询只返回已批准内容**；新增和更正先提交候选，再由你本人批准。
+- **定向取用**：按关键词发现稳定 ID，再按 ID 取单条详情，不整库导出。
+- **可追溯**：每次批准生成新版本，旧版本保留在历史里，不会静默覆盖。
+- **通用记忆**：除经历/项目外，还能存基本资料、教育、技能、兴趣，以及模板、设备、清单等。
+
+数据只在本机安装目录的 `data\`，不联网、不上传、不起服务。
+
+## 安装
+
+默认安装（只装程序，不写任何用户级配置）：
 
 ```powershell
 $src = Join-Path $env:TEMP ("pma-" + [guid]::NewGuid())
@@ -20,109 +31,68 @@ git clone https://github.com/becarolla/personal-memory-archive-agent.git $src
 & "$src\scripts\install.ps1"
 ```
 
-默认安装到 `%LOCALAPPDATA%\personal-memory-archive`，并写一个**用户级 Codex 技能**到
-`%USERPROFILE%\.agents\skills\personal-memory-archive\SKILL.md`（跨工作区可发现，新开
-Codex 会话生效）。安装器会打印实际路径；重复运行会更新代码并保留已有 `data\`，冲突
-文件先备份为 `*.bak-时间戳`。不会自动初始化数据库，也不会创建示例档案。
+安装到 `%LOCALAPPDATA%\personal-memory-archive`，安装器会打印实际路径和卸载命令。
+如果安装方支持用户级技能（见下节），加 `-InstallUserSkill` 一并安装技能。
 
-- 只用通用 Agent、不要用户级技能：运行 `scripts/install.ps1 -SkipCodexSkill`。
-- 默认技能名已被别的技能占用：安装器会拒绝覆盖，请用
-  `-CodexSkillName personal-memory-archive-<唯一后缀>`，或用 `-SkipCodexSkill`。
-- 自定义安装位置：`-InstallDir "<用户级空目录>"`；卸载命令以安装器打印的为准。
+换安装位置、更新、卸载和隐私说明见 [INSTALL.md](INSTALL.md)。
 
-卸载（**始终保留数据**，不提供自动删数据）：
+## 支持哪些 Agent
 
-```powershell
-& "<安装目录>\scripts\uninstall.ps1" -InstallDir "<安装目录>"
-```
+分两类，接入方式不同。安装器默认只装程序，不改你的任何全局配置。
 
-安装标记（`.personal-memory-archive-install.json`）记录本次安装拥有的文件和技能；
-卸载只删除哈希匹配的自有代码/技能文件，保留 `data\`、备份、陌生文件和用户修改过的
-文件，并且只清理空目录。需要删除数据时，请确认目录后**手动**处理。
+| 类型 | 怎么装 | 怎么接上 |
+|---|---|---|
+| **有用户级技能接入的 Agent**：会读 `~/.agents/skills/<名称>/SKILL.md` 的运行时（例如 Codex CLI） | `install.ps1 -InstallUserSkill` | 安装器写一个 wrapper 技能，指向安装目录的只读入口和完整说明；新开会话即可发现 |
+| **能执行 PowerShell/CLI 的 Agent**：任何能跑命令的 Agent（其他 CLI、IDE 内置 Agent 等） | 默认安装，不加参数 | 没有自动发现机制：把安装器打印的 `bin\paq.cmd` 绝对路径和 `AGENTS.md` 写进**你那个项目自己的** `AGENTS.md`，由你或该 Agent 决定 |
 
-## 支持的 Agent
+- 只有第一类会写 `~/.agents/skills`；它不等于「装了对所有 Agent 生效」，也不修改
+  `~/.codex/AGENTS.md`、你已有的技能或全局权限。
+- 第二类不要求特定运行时，不要求 DeepSeek Harness；是否自动读 `AGENTS.md` 由该 Agent 自己决定。
 
-- **Codex CLI**：安装器默认写用户级技能
-  `%USERPROFILE%\.agents\skills\personal-memory-archive\SKILL.md`；该 wrapper 指向安装
-  目录的真实 `bin\paq.cmd`、`AGENTS.md` 和完整技能，新开 Codex 会话即可跨工作区发现。
-  安装目录根 `AGENTS.md` 也可供在安装目录启动的 Agent 使用。
-- **通用 Agent**：任何能读 `AGENTS.md`/`SKILL.md` 并执行 PowerShell 的 Agent 都可使用；
-  可加 `-SkipCodexSkill` 只装程序；不要求装 DSH，不修改 `~/.codex/AGENTS.md`、已有技能
-  或全局权限。
-- 若 Agent 从其他工作目录启动且没有用户级技能，把安装器打印的 `bin\paq.cmd` 绝对路径
-  和技能路径加入该项目自己的 `AGENTS.md`（由你/你的 Agent 决定，安装器不代写）。
+## 第一次使用
 
-> 本次只验证安装、入口和技能文件可发现；未跑 Agent 模型端到端。
-
-一个**本地、单用户、离线**的个人记忆档案库，只用 Python 3.12 标准库。
-
-它把“已审核事实”和“待审核候选”分开：查询只返回已批准内容；新增/更正先提交候选，
-再人工批准，旧版本自动保留。适合记录经历、项目、基本资料、技能、兴趣，以及模板、
-设备、清单等通用记忆。
-
-> 本仓库中的示例、测试数据全部是虚构的；不要把自己的真实资料提交到 Git。
-
-## 环境
-
-- Windows 10/11（入口是 `bin\paq.cmd`）
-- Python 3.12（无需安装第三方包）
-
-## 5 分钟安装
-
-1. 获取代码（或解压发布包），进入项目根目录：
+1. 初始化自己的本地库（安装器不会建库）：
 
 ```powershell
-cd <项目根>
-python --version
+python -m personal_archive --home "$env:LOCALAPPDATA\personal-memory-archive\data" init
 ```
 
-2. 初始化本地库（默认写到项目下 `data/`，该目录已被 `.gitignore` 忽略）：
+2. 写一条自己的真实资料：把下面的模板存成 `cand-001.json`（尖括号处换成你的内容），
+   提交候选后再批准：
+
+```json
+{
+  "candidate_id": "cand-20261128-001",
+  "entry_id": "exp-my-first-entry",
+  "kind": "experience",
+  "operation": "create",
+  "submitted_by": "local-user",
+  "title": "<职位或角色>",
+  "organization": "<组织>",
+  "dates": {"start": "2024-01", "end": "2024-06"},
+  "responsibilities": ["<你负责的事>"],
+  "personal_contribution": ["<你本人做成的事>"],
+  "team_results": ["<团队结果>"],
+  "unknowns": [],
+  "sources": [
+    {"source_id": "src-001", "type": "chat", "locator": "chat://local/import#1"}
+  ]
+}
+```
 
 ```powershell
-python -m personal_archive init
+python -m personal_archive candidate submit --file .\cand-001.json
+python -m personal_archive review approve cand-20261128-001 --reviewer <你的标识>
 ```
 
-3. 确认只读入口可用：
+3. 查询（只读入口，从任意工作目录用绝对路径调用）：
 
 ```powershell
-& ".\bin\paq.cmd" personal search --keyword 示例 --format json
+& "$env:LOCALAPPDATA\personal-memory-archive\bin\paq.cmd" personal search --keyword <词> --format json
+& "$env:LOCALAPPDATA\personal-memory-archive\bin\paq.cmd" query --view resume --id exp-my-first-entry --format json
 ```
 
-空库返回 `[]` 是正常的。
-
-## 最小读写示例（全部虚构）
-
-先提交一个示例经历候选：
-
-```powershell
-python -m personal_archive candidate submit --file .\examples\candidate-experience.json
-```
-
-再批准（审核人写一个本机标识即可）：
-
-```powershell
-python -m personal_archive review approve cand-example-exp-001 --reviewer local-user
-```
-
-按稳定 ID 查询：
-
-```powershell
-& ".\bin\paq.cmd" query --view resume --id exp-example-data-intern --format json
-```
-
-搜索/发现 ID：
-
-```powershell
-& ".\bin\paq.cmd" personal search --keyword 模拟 --format json
-```
-
-查看版本历史（管理 CLI）：
-
-```powershell
-python -m personal_archive personal history --id exp-example-data-intern
-```
-
-> `personal history`、`candidate`、`review` 是管理命令；日常只读请用 `bin\paq.cmd`。
+> `init`、`candidate`、`review`、`history` 是管理命令；日常查询用 `bin\paq.cmd`。
 
 ## 写入、审核、版本
 
@@ -142,15 +112,13 @@ python -m personal_archive personal history --id exp-example-data-intern
 | `bin\paq.cmd` | Agent 日常查询 | `personal search`、`personal show`、`query --view resume\|portfolio` |
 | `python -m personal_archive` | 本机维护 | 初始化、候选、审核、历史、审计、渲染 |
 
-`paq.cmd` 是受限只读入口，会拒绝写命令和 `--home`；它从脚本所在位置推导项目根，
+`paq.cmd` 是受限只读入口，会拒绝写命令和 `--home`；它从脚本所在位置推导安装目录，
 可在任意工作目录用绝对路径调用。
 
 ## 接自己的 Agent
 
-1. 安装后的根目录已有 `AGENTS.md` 和 `.agents\skills\personal-archive\`；如果 Agent
-   只从别的项目工作目录启动，请把安装器打印的路径加入**那个项目自己的** `AGENTS.md`
-   （安装器不修改你的全局配置）。
-2. 在项目自己的 `AGENTS.md` 或系统提示中加入最小约定：
+1. 如果 Agent 从别的项目目录启动、又没有用户级技能，把下面这段放进**那个项目自己的**
+   `AGENTS.md`（安装器不代写，也不改全局配置）：
 
 ```markdown
 ## 本地个人档案
@@ -161,11 +129,27 @@ python -m personal_archive personal history --id exp-example-data-intern
 - 不把真实资料写进代码、测试、日志或 Git。
 ```
 
-3. 模拟/测试必须显式指向模拟目录，不要指向真实库：
+2. 验证/模拟时把 `PERSONAL_ARCHIVE_HOME` 指到明确的模拟目录，不要指向真实 `data\`。
 
-```powershell
-$env:PERSONAL_ARCHIVE_HOME = "$env:TEMP\pma-mock-home"
-python -m personal_archive --home $env:PERSONAL_ARCHIVE_HOME init
+## 更新与卸载
+
+- **更新**：再跑一次同样的安装脚本。已有 `data\` 保留；代码文件内容不同时先备份为
+  `*.bak-时间戳`。
+- 旧版安装包随带的 `examples\` 示例文件会在升级时清掉：只删未被你改过的（哈希匹配），
+  改过的保留并提示；不碰 `data\` 和你的其他文件。
+- **卸载**：`& "<安装目录>\scripts\uninstall.ps1" -InstallDir "<安装目录>"`。只删安装标记
+  里、且哈希未变的代码/技能文件，**始终保留 `data\`**、备份和你的改动；需要删数据时
+  请确认目录后手动处理。
+
+## 目录结构
+
+```text
+<安装目录>\
+  bin\paq.cmd                                只读入口
+  personal_archive\                          程序（Python 标准库）
+  .agents\skills\personal-archive\SKILL.md   完整技能说明
+  AGENTS.md                                  给 Agent 的最小约定
+  data\                                      你的数据（安装器不创建，不上传）
 ```
 
 ## 数据与隐私
@@ -175,20 +159,14 @@ python -m personal_archive --home $env:PERSONAL_ARCHIVE_HOME init
 - **云端模型可能收到检索片段**：你让云端 Agent 查档案时，Agent 可能把命中的字段
   发送给模型服务；是否发送、发送多少由你和该 Agent 的配置决定。本工具不主动上传。
 - 定期把 `data/` 复制到你控制的位置；复制前确认目标可信。
-- 不要把真实资料、真实路径、账号凭据写进示例或测试。
 - 这是单人本地工具，不是多用户权限系统。
 
-## 回归测试
+## 开发
 
-发布源码仓库包含 `tests/`；安装副本默认不带测试。要在源码目录运行 55 项回归：
-
-```powershell
-python -m unittest discover -s tests -v
-```
-
-本次安装只做轻量入口检查，未跑完整测试。
+公开仓库只发运行所需文件：不带测试套件、不带虚构示例数据，也没有示例档案。回归测试
+和演示数据保留在作者内部的开发副本，不随仓库或安装包分发。版本、Python/Git 依赖
+和安装目录冲突检查由安装器在复制前完成。
 
 ## License
 
 MIT License，Copyright (c) 2026 becarolla。完整文本见 [LICENSE](LICENSE)。
-

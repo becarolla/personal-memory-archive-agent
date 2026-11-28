@@ -7,7 +7,7 @@
     personal show   --id ID [--format md|json]
     query --view resume|portfolio --id ID [--format md|json]
 
-被拒绝的例子：init、demo、render、candidate、review、history、audit 等可写或
+被拒绝的例子：init、render、candidate、review、history、audit 等可写或
 未批准命令；--home 等任意 CLI 全局参数；--view work；未知参数；多余位置参数。
 
 数据目录：``PERSONAL_ARCHIVE_HOME`` 存在时用它（模拟/验证），否则用本仓库
@@ -54,7 +54,7 @@ USAGE = (
     "  paq.cmd personal search --keyword <词> [--category <类别>] [--format md|json]\n"
     "  paq.cmd personal show --id <ID> [--format md|json]\n"
     "  paq.cmd query --view resume|portfolio --id <ID> [--format md|json]\n"
-    "写入类命令（init/demo/render/candidate/review 等）和 --home 等全局参数不可用。"
+    "写入类命令（init/render/candidate/review 等）和 --home 等全局参数不可用。"
 )
 
 

@@ -7,13 +7,13 @@ description: 在本地单人个人档案库里定向查询本人事实、做有�
 
 ## 入口与目录
 
-- 下文的相对路径都以**仓库根**为基准（即本技能目录上推三层：`.agents/skills/personal-archive/`
-  → 仓库根）。
+- 下文的相对路径都以**安装目录根**为基准（即本技能目录上推三层：`.agents/skills/personal-archive/`
+  → 安装目录根）。
 - 只读入口 `bin\paq.cmd`：从其他工作目录调用时用绝对路径，例如
-  `& "<仓库根>\bin\paq.cmd" personal search --keyword <词> --format json`；它自己会把
-  数据目录和工作目录定到仓库内。
-- 完整管理 CLI `python -m personal_archive --home <数据目录> …`：在仓库根执行；或先设
-  `PYTHONPATH=<仓库根>`，再从任意目录执行。
+  `& "<安装目录>\bin\paq.cmd" personal search --keyword <词> --format json`；它自己会把
+  数据目录和工作目录定到安装目录内。
+- 完整管理 CLI `python -m personal_archive --home <数据目录> …`：在安装目录根执行；或先设
+  `PYTHONPATH=<安装目录>`，再从任意目录执行。
 - 只读入口只放行 `personal search`、`personal show`、`query --view resume|portfolio`；
   写命令与 `--home` 会被拒绝。
 - `personal search/show` 同时覆盖经历/项目、五类个人资料和 `memory`（模板、设备、
@@ -186,7 +186,7 @@ description: 在本地单人个人档案库里定向查询本人事实、做有�
 
   要点：`sources` 至少一条；`type` 只能是 `resume` / `portfolio` / `chat` /
   `document` / `demo`；`unknowns` 列缺失项，有值就不能同时标未知。字段全集与校验细则
-  见仓库 README 第 5.1、4.3 节（可选文档；没有它也能按上面的结构跑通）。
+  以安装目录内的 `personal_archive/validation.py` 为准（不看也能按上面的结构跑通）。
   `experience/project/other` 的更新仍是完整候选；**`memory` 的更新用上面的 `patch`，
   不要整条回填**。
 
