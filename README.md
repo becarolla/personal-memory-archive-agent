@@ -51,9 +51,10 @@ git clone https://github.com/becarolla/personal-memory-archive-agent.git $src
 
 ## 第一次使用
 
-1. 初始化自己的本地库（安装器不会建库）：
+1. 初始化自己的本地库（安装器不会建库）。以下管理命令都在安装目录执行：
 
 ```powershell
+cd "$env:LOCALAPPDATA\personal-memory-archive"
 python -m personal_archive --home "$env:LOCALAPPDATA\personal-memory-archive\data" init
 ```
 
