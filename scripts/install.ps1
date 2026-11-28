@@ -7,11 +7,36 @@ param(
     [string]$SkillName = 'personal-memory-archive',
     [switch]$InstallUserSkill,
     [switch]$SkipCodexSkill,
-    [switch]$Quiet
+    [switch]$Quiet,
+    [switch]$Help
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+if ($Help) {
+    @"
+Usage:
+  & "<this repo>\scripts\install.ps1" [-InstallDir <dir>] [-InstallUserSkill]
+      [-SkillRoot <dir>] [-SkillName <name>] [-SkipCodexSkill] [-Quiet]
+
+Defaults:
+  InstallDir = %LOCALAPPDATA%\personal-memory-archive
+  Program-only; no user-level skill, no global config, no data\ directory.
+
+Custom directory (spaces are fine, always quote):
+  & "<this repo>\scripts\install.ps1" -InstallDir "D:\Tools\Personal Archive"
+
+User-level skill (only for runtimes that read %USERPROFILE%\.agents\skills):
+  & "<this repo>\scripts\install.ps1" -InstallUserSkill
+  & "<this repo>\scripts\install.ps1" -InstallUserSkill -SkillRoot "<dir>" -SkillName "<name>"
+
+Update: rerun this script with the same -InstallDir. Data and custom skill settings are kept.
+Version: printed by the installer; verify with  python -m personal_archive --version
+         from the install directory. No Git tag or Release is used.
+"@ | Write-Host
+    return
+}
 
 function Fail([string]$Message) { throw $Message }
 
@@ -80,18 +105,18 @@ if (-not $python) {
     Fail "Python 3.12 not found. Install Python 3.12 from https://www.python.org/downloads/windows/ and ensure 'python' or 'py -3' works, then rerun."
 }
 try {
-    $versionText = (& $python.Source @pythonArgs --version 2>&1 | Out-String).Trim()
+    $pythonVersionText = (& $python.Source @pythonArgs --version 2>&1 | Out-String).Trim()
 } catch {
     Fail "Python was found but cannot run ($($python.Source)). Fix Python 3.12, then rerun."
 }
-$versionMatch = [regex]::Match($versionText, 'Python\s+(\d+)\.(\d+)')
+$versionMatch = [regex]::Match($pythonVersionText, 'Python\s+(\d+)\.(\d+)')
 if (-not $versionMatch.Success) {
-    Fail "Could not read Python version from '$versionText'. Install/repair Python 3.12, then rerun."
+    Fail "Could not read Python version from '$pythonVersionText'. Install/repair Python 3.12, then rerun."
 }
 $major = [int]$versionMatch.Groups[1].Value
 $minor = [int]$versionMatch.Groups[2].Value
 if ($major -lt 3 -or ($major -eq 3 -and $minor -lt 12)) {
-    Fail "Python 3.12+ required; found '$versionText'. Install Python 3.12 and ensure 'python' or 'py -3' uses it, then rerun."
+    Fail "Python 3.12+ required; found '$pythonVersionText'. Install Python 3.12 and ensure 'python' or 'py -3' uses it, then rerun."
 }
 $git = Get-Command git -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $git) {
@@ -99,10 +124,29 @@ if (-not $git) {
 }
 try { & $git.Source --version | Out-Null } catch { Fail "Git was found but cannot run. Repair Git, then rerun." }
 
+$pyLabel = 'python'
+if ($python.Name -notmatch '(?i)^python(\.exe)?$') { $pyLabel = $python.Name }
+if ($pythonArgs.Count -gt 0) { $pyLabel = "$($python.Name) $($pythonArgs -join ' ')" }
+
 $SourceDir = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not (Test-Path -LiteralPath (Join-Path $SourceDir 'bin\paq.cmd'))) {
     Fail "Incomplete source dir: $SourceDir"
 }
+
+# Single source of truth for the tool version is personal_archive/__init__.py.
+$VersionProbe = 'import sys; sys.path.insert(0, sys.argv[1]); import personal_archive; print(personal_archive.__version__)'
+try {
+    $toolVersion = (& $python.Source @pythonArgs -c $VersionProbe $SourceDir 2>&1 | Out-String).Trim()
+} catch {
+    Fail "Could not read the source version from $SourceDir. The source tree may be incomplete; re-clone the repository and rerun."
+}
+if ($LASTEXITCODE -ne 0) {
+    Fail "Could not read the source version from $SourceDir (exit $LASTEXITCODE): $toolVersion"
+}
+if ($toolVersion -notmatch '^\d+\.\d+\.\d+$') {
+    Fail "Unexpected source version '$toolVersion' in $SourceDir. Re-clone the repository and rerun."
+}
+
 if ([string]::IsNullOrWhiteSpace($InstallDir)) {
     $base = $env:LOCALAPPDATA
     if (-not $base) { $base = $env:USERPROFILE }
@@ -116,6 +160,7 @@ $MarkerName = '.personal-memory-archive-install.json'
 $MarkerPath = Join-Path $InstallDir $MarkerName
 $InstallId = [guid]::NewGuid().ToString()
 $oldMarker = $null
+$oldVersion = ''
 
 if (Test-Path -LiteralPath $InstallDir) {
     if (-not (Test-Path -LiteralPath $InstallDir -PathType Container)) { Fail "InstallDir is not a directory: $InstallDir" }
@@ -130,6 +175,7 @@ if (Test-Path -LiteralPath $InstallDir) {
         if ((Get-FullPath (Get-Prop $oldMarker 'install_dir')) -ne $InstallDir) { Fail "Marker install_dir does not match: $MarkerPath" }
         $oldId = Get-Prop $oldMarker 'install_id'
         if ($oldId) { $InstallId = [string]$oldId }
+        $oldVersion = [string](Get-Prop $oldMarker 'version')
     }
 } else {
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
@@ -166,8 +212,18 @@ if (-not $InstallUserSkill -and -not $SkipCodexSkill -and $existingSkill -and (G
 }
 
 # Validate the skill target before copying code, so a conflict cannot leave a partial install.
+# When the caller does not repeat -SkillRoot/-SkillName on update, reuse the previous
+# custom settings from the marker instead of silently creating a second skill in the default root.
 $skillPlan = $null
 if ($installSkill) {
+    $oldSkillDir = Get-Prop $existingSkill 'dir'
+    $oldSkillName = Get-Prop $existingSkill 'name'
+    if (-not $PSBoundParameters.ContainsKey('SkillRoot') -and $oldSkillDir) {
+        $SkillRoot = Split-Path -Parent ([string]$oldSkillDir)
+    }
+    if (-not $PSBoundParameters.ContainsKey('SkillName') -and $oldSkillName) {
+        $SkillName = [string]$oldSkillName
+    }
     if ([string]::IsNullOrWhiteSpace($SkillRoot)) {
         $SkillRoot = Join-Path $env:USERPROFILE '.agents\skills'
     }
@@ -201,6 +257,19 @@ if ($installSkill) {
 }
 
 foreach ($relative in $relativeFiles) { Copy-Safe $relative }
+
+# Verify the version actually present in the install directory, not just the source tree.
+Push-Location $InstallDir
+try {
+    $installedProbe = (& $python.Source @pythonArgs -m personal_archive --version 2>&1 | Out-String).Trim()
+    $installedExit = $LASTEXITCODE
+} finally {
+    Pop-Location
+}
+$expectedProbe = "personal_archive $toolVersion"
+if ($installedExit -ne 0 -or $installedProbe -ne $expectedProbe) {
+    Fail "Installed files do not report version $toolVersion (expected '$expectedProbe', got '$installedProbe', exit $installedExit). The copy is incomplete; rerun or re-clone the repository."
+}
 
 # Remove example/fixture files copied by earlier releases. Only files listed in the old
 # marker AND still hash-identical are deleted; user-modified files are kept and reported.
@@ -258,6 +327,7 @@ description: Read this skill before querying the local personal memory archive i
 # Personal Memory Archive
 
 Install root: $InstallDir
+Version: $toolVersion
 Read-only entry: $InstallDir\bin\paq.cmd
 Manual: $InstallDir\AGENTS.md
 Full skill manual: $InstallDir\.agents\skills\personal-archive\SKILL.md
@@ -280,6 +350,7 @@ This wrapper is generated by the installer; do not edit it by hand.
         tool = 'personal-memory-archive'
         install_id = $InstallId
         install_dir = $InstallDir
+        version = $toolVersion
         skill_name = $SkillName
         skill_dir = $skillPlan.dir
         skill_file_sha256 = $wrapperHash
@@ -311,20 +382,74 @@ $manifest = [pscustomobject]@{
     schema = 2
     install_id = $InstallId
     install_dir = $InstallDir
+    version = $toolVersion
     files = $manifestFiles
     codex_skill = $skillInfo
 }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $MarkerPath -Encoding UTF8
 
+# Data status is read-only. The installer never creates, initializes, or writes data\.
+$dataDir = Join-Path $InstallDir 'data'
+$storePath = Join-Path $dataDir 'store.json'
+$dataState = 'missing'
+$entryCount = $null
+if (Test-Path -LiteralPath $storePath -PathType Leaf) {
+    $dataState = 'initialized'
+    try {
+        $stateJson = Get-Content -LiteralPath $storePath -Raw | ConvertFrom-Json
+        if ($stateJson -and $stateJson.PSObject.Properties['entries']) {
+            $entryCount = @($stateJson.entries.PSObject.Properties).Count
+        }
+    } catch {
+        $dataState = 'unreadable'
+    }
+} elseif (Test-Path -LiteralPath $dataDir -PathType Container) {
+    $dataState = 'directory'
+}
+
 if (-not $Quiet) {
+    $previousLabel = if ($oldMarker) {
+        if ($oldVersion) { $oldVersion } else { 'not recorded (older install)' }
+    } else { '' }
     Write-Host ""
     Write-Host "Installed: $InstallDir"
-    Write-Host "Python: $versionText"
-    Write-Host "Read-only entry: & `"$InstallDir\bin\paq.cmd`" personal search --keyword <word>"
-    Write-Host "Skill manual: $InstallDir\.agents\skills\personal-archive\SKILL.md"
+    if ($previousLabel) {
+        Write-Host "Version: $toolVersion (previous: $previousLabel)"
+    } else {
+        Write-Host "Version: $toolVersion"
+    }
+    Write-Host "Python: $pythonVersionText ($pyLabel)"
+    Write-Host "Read-only entry (works from any directory):"
+    Write-Host "  & `"$InstallDir\bin\paq.cmd`" personal search --keyword <word> --format json"
+    Write-Host "Management commands (run in the install directory):"
+    Write-Host "  cd `"$InstallDir`""
+    Write-Host "  $pyLabel -m personal_archive --home `"$dataDir`" <command>"
+    Write-Host "Version check (same directory):"
+    Write-Host "  $pyLabel -m personal_archive --version"
+    if ($dataState -eq 'initialized') {
+        $countText = if ($null -ne $entryCount) { ", $entryCount entries" } else { '' }
+        Write-Host "Data: $dataDir (already initialized$countText; left untouched)"
+        Write-Host "Next (copy):"
+        Write-Host "  & `"$InstallDir\bin\paq.cmd`" personal search --keyword <word> --format json"
+    } elseif ($dataState -eq 'unreadable') {
+        Write-Host "Data: $dataDir (store.json exists but could not be read; left untouched)"
+        Write-Host "Next: inspect or restore the file before writing; do not re-init over it."
+    } elseif ($dataState -eq 'directory') {
+        Write-Host "Data: $dataDir (directory exists, but no store.json yet; left untouched)"
+        Write-Host "Next (copy):"
+        Write-Host "  cd `"$InstallDir`""
+        Write-Host "  $pyLabel -m personal_archive --home `"$dataDir`" init"
+    } else {
+        Write-Host "Data: $dataDir (not initialized; the installer did not create it)"
+        Write-Host "Next (copy):"
+        Write-Host "  cd `"$InstallDir`""
+        Write-Host "  $pyLabel -m personal_archive --home `"$dataDir`" init"
+    }
+    Write-Host "Full manual: $InstallDir\INSTALL.md"
     if ($skillPlan) {
         Write-Host "User-level skill: $($skillInfo.skill_file)"
-        Write-Host "Start a new Agent session to pick up the user skill."
+        Write-Host "  root: $SkillRoot; name: $SkillName"
+        Write-Host "  Start a new Agent session to pick it up (only runtimes that read %USERPROFILE%\.agents\skills)."
     } elseif ($skillInfo) {
         Write-Host "User-level skill: kept unchanged at $($skillInfo.skill_file)"
     } else {
@@ -336,7 +461,6 @@ if (-not $Quiet) {
     if ($keptExamples.Count -gt 0) {
         Write-Host "Kept modified example files (left untouched): $($keptExamples -join ', ')"
     }
-    Write-Host "Data: $InstallDir\data (not created by the installer)"
     Write-Host "Uninstall: & `"$InstallDir\scripts\uninstall.ps1`" -InstallDir `"$InstallDir`""
-    Write-Host "Uninstall keeps data and any unknown/modified files."
+    Write-Host "Uninstall keeps data, the install marker, and any unknown/modified files."
 }

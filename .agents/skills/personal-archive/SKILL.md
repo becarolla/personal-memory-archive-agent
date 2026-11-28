@@ -13,12 +13,13 @@ description: 在本地单人个人档案库里定向查询本人事实、做有�
   `& "<安装目录>\bin\paq.cmd" personal search --keyword <词> --format json`；它自己会把
   数据目录和工作目录定到安装目录内。
 - 完整管理 CLI `python -m personal_archive --home <数据目录> …`：在安装目录根执行；或先设
-  `PYTHONPATH=<安装目录>`，再从任意目录执行。
+  `PYTHONPATH=<安装目录>`，再从任意目录执行。版本核对用
+  `python -m personal_archive --version`（在安装目录执行）。
 - 只读入口只放行 `personal search`、`personal show`、`query --view resume|portfolio`；
   写命令与 `--home` 会被拒绝。
 - `personal search/show` 同时覆盖经历/项目、五类个人资料和 `memory`（模板、设备、
   清单等通用记忆）；`query --view resume|portfolio` 只用于经历/项目。
-- 数据目录默认仓库内 `data/`。模拟或试点时必须把 `PERSONAL_ARCHIVE_HOME` 设为明确的
+- 数据目录默认安装目录内 `data/`。模拟或试点时必须把 `PERSONAL_ARCHIVE_HOME` 设为明确的
   模拟绝对路径，**同时**给管理 CLI 显式 `--home` 同一路径；两者并用，不是二选一。
 
 ## 定向查用

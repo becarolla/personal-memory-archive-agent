@@ -49,6 +49,7 @@ if ($manifest.tool -ne 'personal-memory-archive') { Fail "Marker is not owned by
 if ((Get-FullPath ([string]$manifest.install_dir)) -ne $InstallDir) {
     Fail "Marker install_dir does not match: $MarkerPath"
 }
+$installedVersion = [string]$manifest.version
 
 $kept = @()
 $removed = @()
@@ -121,6 +122,11 @@ if ($manifest.codex_skill -and $manifest.codex_skill.dir) {
 
 # Keep the marker and data so a reinstall is safe and user data is never touched.
 if (-not $Quiet) {
+    if ($installedVersion) {
+        Write-Host "Uninstalling version: $installedVersion"
+    } else {
+        Write-Host "Uninstalling version: not recorded (older install)"
+    }
     Write-Host "Removed owned files: $($removed.Count)"
     if ($kept.Count -gt 0) {
         Write-Host "Preserved unknown/modified files:"

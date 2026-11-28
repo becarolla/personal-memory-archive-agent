@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .errors import ArchiveError, ValidationError
 from .render import (
     render_audit_markdown,
@@ -55,6 +56,12 @@ def build_parser() -> argparse.ArgumentParser:
             "注意：--view 只是调用方自报的任务选择，不是身份或授权；"
             "同一 Windows 身份仍可直接读写工作区数据目录。"
         ),
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+        help="显示版本号后退出",
     )
     parser.add_argument(
         "--home",
