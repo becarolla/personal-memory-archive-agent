@@ -44,7 +44,8 @@ $MarkerPath = Join-Path $InstallDir '.personal-memory-archive-install.json'
 if (-not (Test-Path -LiteralPath $MarkerPath)) {
     Fail "No owned install marker at: $MarkerPath. Refusing to touch this directory."
 }
-try { $manifest = Get-Content -LiteralPath $MarkerPath -Raw | ConvertFrom-Json } catch { Fail "Invalid install marker: $MarkerPath" }
+Test-ReparseAncestors $MarkerPath
+try { $manifest = Get-Content -LiteralPath $MarkerPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { Fail "Invalid install marker: $MarkerPath" }
 if ($manifest.tool -ne 'personal-memory-archive') { Fail "Marker is not owned by this tool: $MarkerPath" }
 if ((Get-FullPath ([string]$manifest.install_dir)) -ne $InstallDir) {
     Fail "Marker install_dir does not match: $MarkerPath"
@@ -58,6 +59,7 @@ foreach ($entry in @($manifest.files)) {
     $relative = [string]$entry.path
     if ([IO.Path]::IsPathRooted($relative)) { Fail "Refusing absolute manifest path: $relative" }
     $full = Get-FullPath (Join-Path $InstallDir $relative)
+    if (Test-UnderRoot (Join-Path $InstallDir 'data') $full) { Fail "Archive data must never be in the program manifest." }
     if (-not (Test-UnderRoot $InstallDir $full)) { Fail "Refusing path outside install dir: $relative" }
     Test-ReparseAncestors $full
     if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
@@ -96,7 +98,7 @@ if ($manifest.codex_skill -and $manifest.codex_skill.dir) {
     $skillMarker = Join-Path $skillDir '.personal-memory-archive-skill.json'
     $skillFile = Join-Path $skillDir 'SKILL.md'
     if (Test-Path -LiteralPath $skillMarker) {
-        try { $skill = Get-Content -LiteralPath $skillMarker -Raw | ConvertFrom-Json } catch { $skill = $null }
+        try { $skill = Get-Content -LiteralPath $skillMarker -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $skill = $null }
         if ($skill -and $skill.tool -eq 'personal-memory-archive' -and
             (Get-FullPath ([string]$skill.install_dir)) -eq $InstallDir) {
             if (Test-Path -LiteralPath $skillFile -PathType Leaf) {

@@ -11,6 +11,7 @@ import calendar
 import datetime as _dt
 import hashlib
 import json
+import math
 import re
 from typing import Any
 
@@ -362,11 +363,173 @@ def _parse_sources(value: Any) -> list[dict[str, str]]:
     return result
 
 
+MILESTONE_TYPES = frozenset({
+    "立项", "重大决策", "阶段验收", "事实更正", "交付", "发布", "重大阻塞", "恢复", "暂停", "阶段收尾", "结项",
+})
+
+
+def normalize_project_milestone(raw: Any) -> dict[str, Any]:
+    """只接收一个已发生节点及其证据；节点不承载个人归因或对外文案。"""
+    if not isinstance(raw, dict):
+        raise ValidationError("项目节点必须是 JSON 对象")
+    _reject_unknown_keys(raw, {"entry_id", "title", "key", "type", "date", "fact", "source",
+                               "supersedes", "related_projects", "decision", "responsibility"}, "项目节点")
+    entry_id = _id(raw.get("entry_id"), ENTRY_ID_RE, "entry_id")
+    if not entry_id.startswith("prj-"):
+        raise ValidationError("项目节点只接受 prj- 开头的项目 ID")
+    event_type = raw.get("type")
+    if not isinstance(event_type, str) or event_type not in MILESTONE_TYPES:
+        raise ValidationError("不支持的项目节点类型，可用：" + "、".join(sorted(MILESTONE_TYPES)))
+    date = raw.get("date")
+    if date is not None:
+        date, earliest, _ = _parse_date(date, "date")
+        if earliest > _dt.date.today():
+            raise ValidationError("节点日期尚未到达，请在实际发生后记录")
+    extra = {}
+    if "responsibility" in raw:
+        owners = raw["responsibility"]
+        if not isinstance(owners, dict):
+            raise ValidationError("responsibility 须分别指定产品与项目、代码实现的负责人")
+        _reject_unknown_keys(owners, {"product_project", "code"}, "项目职责")
+        extra["responsibility"] = {
+            k: _text(owners.get(k), f"responsibility.{k}", max_length=100)
+            for k in ("product_project", "code")
+        }
+    if "decision" in raw:
+        decision = raw["decision"]
+        if not isinstance(decision, dict):
+            raise ValidationError("decision 须为产品决策对象")
+        fields = ("reason", "result")
+        _reject_unknown_keys(decision, {*fields, "roles", "scope"}, "项目判断")
+        extra["decision"] = {
+            field: _text(decision.get(field), f"decision.{field}", max_length=1500)
+            for field in fields
+        }
+        if "roles" in decision:
+            extra["decision"]["roles"] = _text(decision["roles"], "decision.roles", max_length=1500)
+        if "scope" in decision:
+            if decision["scope"] not in ("product_project", "code"):
+                raise ValidationError("decision.scope 须为 product_project 或 code")
+            extra["decision"]["scope"] = decision["scope"]
+    if "supersedes" in raw:
+        extra["supersedes"] = _text(raw["supersedes"], "supersedes", max_length=120)
+    if event_type == "事实更正" and "supersedes" not in extra:
+        raise ValidationError("事实更正须指明被取代的节点键")
+    if "related_projects" in raw:
+        relations = raw["related_projects"]
+        if not isinstance(relations, list):
+            raise ValidationError("related_projects 须为项目引用列表")
+        extra["related_projects"] = []
+        for relation in relations:
+            if not isinstance(relation, dict):
+                raise ValidationError("关联项目须含 id 和 reason")
+            _reject_unknown_keys(relation, {"id", "reason", "basis", "mode"}, "关联项目")
+            other = _id(relation.get("id"), ENTRY_ID_RE, "related project")
+            if not other.startswith("prj-") or other == entry_id:
+                raise ValidationError("关联目标须为另一项目")
+            ref = {"id": other, "reason": _text(relation.get("reason"), "reason")}
+            if "mode" in relation:
+                if relation["mode"] not in ("background", "dependency"):
+                    raise ValidationError("关联方式须为 background 或 dependency")
+                ref["mode"] = relation["mode"]
+            if "basis" in relation:
+                basis = _parse_text_list(relation["basis"], "basis", max_length=120)
+                if not basis or ref.get("mode") == "background" or len(set(basis)) != len(basis):
+                    raise ValidationError("关键依据须是非空、不重复的节点键。背景链接不能包含依据")
+                ref["basis"] = basis
+            elif ref.get("mode") == "dependency":
+                raise ValidationError("关键依赖须指定 basis 节点键")
+            extra["related_projects"].append(ref)
+    return {
+        **extra,
+        "entry_id": entry_id,
+        "title": _text(raw.get("title"), "title", max_length=200),
+        "key": _text(raw.get("key"), "key", max_length=120),
+        "type": event_type,
+        "date": date,
+        "fact": _text(raw.get("fact"), "fact", max_length=1500),
+        "source": _parse_sources([raw.get("source")])[0],
+    }
+
+
+def normalize_metric(raw: Any) -> dict:
+    """指标候选通过现有 review 审批，不能由普通节点冒充实测。"""
+    if not isinstance(raw, dict):
+        raise ValidationError("指标候选须为对象")
+    _reject_unknown_keys(raw, {"entry_id", "candidate_id", "base_version", "key", "source",
+                               "metric", "supersedes", "revoke"}, "指标候选")
+    project = _id(raw.get("entry_id"), ENTRY_ID_RE, "entry_id")
+    version = raw.get("base_version")
+    if not project.startswith("prj-") or type(version) is not int or version < 1:
+        raise ValidationError("请指定项目和正整数 base_version")
+    payload = {"key": _text(raw.get("key"), "key", max_length=120),
+               "sources": _parse_sources([raw.get("source")])}
+    if "supersedes" in raw:
+        payload["supersedes"] = _text(raw["supersedes"], "supersedes", max_length=120)
+    if "revoke" in raw:
+        if raw["revoke"] is not True or "supersedes" not in payload or "metric" in raw:
+            raise ValidationError("撤销须指向原指标，不能同时填入新值")
+        payload["revoke"] = True
+    else:
+        metric = raw.get("metric")
+        if not isinstance(metric, dict) or metric.get("kind") not in ("actual", "target"):
+            raise ValidationError("metric.kind 须为实测 actual 或目标 target")
+        keys = ("kind", "name", "period", "unit", "value")
+        _reject_unknown_keys(metric, set(keys), "指标")
+        value = metric.get("value")
+        if type(value) is int or (type(value) is float and math.isfinite(value)):
+            metric = {**metric, "value": str(value)}
+        payload["metric"] = {k: _text(metric.get(k), k, max_length=160) for k in keys}
+    return {"candidate_id": _id(raw.get("candidate_id"), CANDIDATE_ID_RE, "candidate_id"),
+            "entry_id": project, "kind": "project", "base_version": version,
+            "operation": "metric", "submitted_by": "agent", "payload": payload}
+
+
+def normalize_closeout_draft(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValidationError("收尾草稿 draft 必须是对象")
+    _reject_unknown_keys(value, {"summary", "contributions", "sources"}, "收尾草稿")
+    items = value.get("contributions", [])
+    if not isinstance(items, list):
+        raise ValidationError("contributions 必须是有来源的个人贡献数组")
+    contributions = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValidationError("个人贡献须提供 fact 和 source")
+        _reject_unknown_keys(item, {"fact", "source"}, "个人贡献")
+        contributions.append({"fact": _text(item.get("fact"), "fact"),
+                              "source": _parse_sources([item.get("source")])[0]})
+    sources = _parse_sources(value["sources"]) if "sources" in value else []
+    return {"summary": _optional_text(value.get("summary"), "summary", max_length=4000), "sources": sources,
+            "contributions": contributions}
+
+
 def _parse_external(value: Any) -> dict[str, Any] | None:
     if value is None:
         return None
     if not isinstance(value, dict):
         raise ValidationError("external 必须是对象")
+    if value.get("scope") == "job_resume":
+        _reject_unknown_keys(value, {"scope", "items"}, "简历授权")
+        rows = value.get("items")
+        if not isinstance(rows, list) or not rows:
+            raise ValidationError("简历授权须逐项列出事实及依据")
+        items = []
+        seen = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValidationError("简历条目须为对象")
+            _reject_unknown_keys(row, {"key", "title", "facts", "basis"}, "简历条目")
+            key = _id(row.get("key"), re.compile(r"[a-z][a-z0-9-]{1,63}"), "简历条目编号")
+            if key in seen:
+                raise ValidationError("简历条目编号重复")
+            seen.add(key)
+            basis = _parse_text_list(row.get("basis"), "basis", max_items=40, max_length=120)
+            if not basis:
+                raise ValidationError("简历条目需要关联项目节点")
+            items.append({"key":key, "title":_text(row.get("title"), "title", max_length=180),
+                          "facts":_text(row.get("facts"), "facts"), "basis":basis})
+        return {"scope":"job_resume", "items":items}
     _reject_unknown_keys(value, EXTERNAL_KEYS, "external")
     summary = _optional_text(value.get("summary"), "external.summary", max_length=2000)
     highlights = _parse_text_list(
@@ -635,6 +798,8 @@ def normalize_candidate(raw: Any) -> dict[str, Any]:
         require_unknown=unknowns,
     )
     external = _parse_external(raw.get("external"))
+    if (external or {}).get("scope") == "job_resume" and (kind != "project" or operation != "update"):
+        raise ValidationError("按节点限定简历用途仅适用于已有项目")
 
     return {
         "candidate_id": candidate_id,

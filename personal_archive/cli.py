@@ -27,6 +27,7 @@ from .render import (
     render_search_markdown,
 )
 from .service import ArchiveService
+from . import wiki
 
 PROG = "personal_archive"
 
@@ -51,7 +52,7 @@ def _add_format(parser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROG,
-        description="个人档案库一期原型：候选提交、人工审核、按视图查询。",
+        description="本地个人档案库，支持项目节点、指标审核和按用途查询。",
         epilog=(
             "注意：--view 只是调用方自报的任务选择，不是身份或授权；"
             "同一 Windows 身份仍可直接读写工作区数据目录。"
@@ -86,12 +87,29 @@ def build_parser() -> argparse.ArgumentParser:
     submit.add_argument("--file", required=True, help="候选 JSON 文件；- 表示 stdin")
     _add_format(submit)
 
+    project = sub.add_parser("project", help="内部项目记录")
+    project_sub = project.add_subparsers(dest="project_command", required=True)
+    metric = project_sub.add_parser("metric", help="单独送审实测、目标、更正或撤销")
+    metric.add_argument("--file", required=True)
+    lookup = project_sub.add_parser("metric-show", help="按统计期和单位精确查询已审指标，默认只查实测")
+    lookup.add_argument("--id", dest="entry_id", required=True)
+    lookup.add_argument("--kind", choices=("actual", "target"), default="actual")
+    for opt in ("--name", "--period", "--unit"):
+        lookup.add_argument(opt, required=True)
+    access = project_sub.add_parser("source-access", help="报告原件可访问性，不更改事实版本")
+    access.add_argument("--id", required=True, dest="entry_id")
+    access.add_argument("--source-id", required=True)
+    access.add_argument("--status", choices=("available", "unavailable"), required=True)
+    milestone = project_sub.add_parser("milestone", help="按项目和节点键记录已证实的重大进展")
+    milestone.add_argument("--file", required=True, help="项目节点 JSON 文件；- 表示 stdin")
+    milestone.add_argument("--codex", action="store_true", help="Codex 的阶段收尾或结项同时提交项目经历候选")
+
     review = sub.add_parser("review", help="人工审核操作")
     review_sub = review.add_subparsers(dest="review_command", required=True)
     review_list = review_sub.add_parser("list", help="列出候选")
     review_list.add_argument(
         "--status",
-        choices=("pending", "approved", "rejected", "all"),
+        choices=("pending", "approved", "rejected", "superseded", "all"),
         default="pending",
     )
     _add_format(review_list)
@@ -178,6 +196,20 @@ def build_parser() -> argparse.ArgumentParser:
     audit_list = audit_sub.add_parser("list")
     _add_format(audit_list)
 
+    knowledge = sub.add_parser("wiki", help="OpenKnowledge 项目文档、互链及历史")
+    wiki_sub = knowledge.add_subparsers(dest="wiki_command", required=True)
+    setup = wiki_sub.add_parser("init", help="绑定独立本地知识库，不改全局助手配置")
+    setup.add_argument("--vault", required=True)
+    sync = wiki_sub.add_parser("sync", help="同步一个项目，或补传所有未完成的项目")
+    target = sync.add_mutually_exclusive_group(required=True)
+    target.add_argument("--id", dest="entry_id")
+    target.add_argument("--pending", action="store_true")
+    wiki_sub.add_parser("pending", help="查看尚未同步的项目编号")
+    open_wiki = wiki_sub.add_parser("open", help="启动本机 Wiki；指定旧项目时先按编号接入")
+    open_wiki.add_argument("--id", dest="entry_id")
+    tool = wiki_sub.add_parser("tool", help="使用本机 Wiki 原生文档操作")
+    tool.add_argument("name", choices=("exec", "search", "links", "history", "write", "edit", "checkpoint", "preview_url"))
+    tool.add_argument("--file", required=True, help="原生工具参数 JSON；- 表示 stdin")
     return parser
 
 
@@ -197,7 +229,7 @@ def _read_json(path: str) -> Any:
     else:
         label = path
         try:
-            text = Path(path).read_text(encoding="utf-8")
+            text = Path(path).read_text(encoding="utf-8-sig")
         except OSError as exc:
             raise ValidationError(f"无法读取候选文件 {label}: {exc}") from exc
     try:
@@ -214,12 +246,17 @@ def _result_markdown(result: dict[str, Any]) -> str:
     ]
     if result.get("version") is not None:
         lines.append(f"- 版本：{result['version']}")
+    if result.get("effective") is False and result.get("invalid_reason") not in ("pending_review", None):
+        lines.append(f"- 当前不可沿用（{result['invalid_reason']}）。请核对项目现状。")
     if result.get("external_use"):
         lines.append(f"- 对外使用：{result['external_use']}")
     if result.get("duplicate"):
         lines.append("- 这是幂等重试，没有产生新的候选或历史事件。")
     if result.get("markdown_written") is False:
         lines.append("- 警告：Markdown 阅读文件生成失败，可运行 `render` 重建。")
+    if result.get("wiki"):
+        wiki_result = result["wiki"]
+        lines.append(f"- OpenKnowledge：{wiki_result['status']}　{wiki_result.get('detail') or wiki_result.get('url', '')}")
     return "\n".join(lines) + "\n"
 
 
@@ -227,6 +264,36 @@ def _dispatch(args: argparse.Namespace) -> int:
     home = _resolve_home(args.home, "data")
     service = ArchiveService(home)
     fmt = args.format
+
+    if args.command == "wiki":
+        if args.wiki_command == "init":
+            result = wiki.configure(service.store, args.vault)
+        elif args.wiki_command == "sync":
+            if args.pending:
+                result = {}
+                for project in wiki.pending(service.store):
+                    result[project] = wiki.after_write(service.store, {"entry_id": project})["wiki"]
+                _print_json(result)
+                return int(any(item["status"] != "synced" for item in result.values()))
+            result = {args.entry_id: wiki.sync(service.store, args.entry_id)}
+        elif args.wiki_command == "pending":
+            result = wiki.pending(service.store)
+        elif args.wiki_command == "open":
+            if args.entry_id:
+                synced = wiki.sync(service.store, args.entry_id)
+                result = wiki.native_tool(service.store, "preview_url",
+                                          {"document": f"projects/{args.entry_id}/project"})
+                if synced.get("suggestions"):
+                    result["suggestions"] = synced["suggestions"]
+            else:
+                result = wiki.native_tool(service.store)
+        else:
+            params = _read_json(args.file)
+            if not isinstance(params, dict):
+                raise ValidationError("Wiki 工具参数须为 JSON 对象")
+            result = wiki.native_tool(service.store, args.name, params)
+        _print_json(result)
+        return 0
 
     if args.command == "init":
         result = service.init()
@@ -243,9 +310,24 @@ def _dispatch(args: argparse.Namespace) -> int:
         _print_json(result)
         return 0
 
-    if args.command == "candidate" and args.candidate_command == "submit":
+    if args.command == "project" and args.project_command == "milestone":
+        result = service.record_project_milestone(_read_json(args.file), codex=args.codex)
+        _print_json(wiki.after_write(service.store, result))
+        return 0
+
+    if args.command == "project" and args.project_command == "metric-show":
+        _print_json(service.lookup_metric(args.entry_id, args.kind, args.name, args.period, args.unit))
+        return 0
+
+    if args.command == "project" and args.project_command == "source-access":
+        result = service.source_access(args.entry_id, args.source_id, args.status)
+        _print_json(wiki.after_write(service.store, result))
+        return 0
+
+    if ((args.command == "candidate" and args.candidate_command == "submit")
+            or (args.command == "project" and args.project_command == "metric")):
         raw = _read_json(args.file)
-        result = service.submit_candidate(raw)
+        result = service.submit_candidate(raw, metric=args.command == "project")
         candidate = result["candidate"]
         summary = {
             "candidate_id": candidate["candidate_id"],
@@ -253,6 +335,11 @@ def _dispatch(args: argparse.Namespace) -> int:
             "status": candidate["status"],
             "duplicate": result["duplicate"],
         }
+        if candidate["kind"] == "project":
+            status = service.get_candidate(candidate["candidate_id"])
+            summary.update({k:status[k] for k in ("effective","invalid_reason","current_version","dependency_issues")
+                            if k in status})
+        wiki.after_write(service.store, summary)
         if fmt == "json":
             _print_json(summary)
         else:
@@ -279,6 +366,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         result = service.approve_candidate(
             args.candidate_id, args.reviewer, approve_external=args.external
         )
+        wiki.after_write(service.store, result)
         if fmt == "json":
             _print_json(result)
         else:
@@ -287,6 +375,7 @@ def _dispatch(args: argparse.Namespace) -> int:
 
     if args.command == "review" and args.review_command == "reject":
         result = service.reject_candidate(args.candidate_id, args.reviewer)
+        wiki.after_write(service.store, result)
         if fmt == "json":
             _print_json(result)
         else:

@@ -6,6 +6,8 @@ param(
     [Alias('CodexSkillName')]
     [string]$SkillName = 'personal-memory-archive',
     [switch]$InstallUserSkill,
+    [switch]$Initialize,
+    [switch]$WithWiki,
     [switch]$SkipCodexSkill,
     [switch]$Quiet,
     [switch]$Help
@@ -18,11 +20,14 @@ if ($Help) {
     @"
 Usage:
   & "<this repo>\scripts\install.ps1" [-InstallDir <dir>] [-InstallUserSkill]
-      [-SkillRoot <dir>] [-SkillName <name>] [-SkipCodexSkill] [-Quiet]
+      [-Initialize] [-WithWiki] [-SkillRoot <dir>] [-SkillName <name>] [-SkipCodexSkill] [-Quiet]
 
 Defaults:
   InstallDir = %LOCALAPPDATA%\personal-memory-archive
   Program-only; no user-level skill, no global config, no data\ directory.
+  -Initialize creates an empty archive only if none exists. Never resets an existing store.
+  -WithWiki installs the optional pinned local Wiki runtime (Node 24+ and npm required).
+  Bind a new, empty vault explicitly with the wiki init command after installation.
 
 Custom directory (spaces are fine, always quote):
   & "<this repo>\scripts\install.ps1" -InstallDir "D:\Tools\Personal Archive"
@@ -75,7 +80,6 @@ function Test-UnderRoot([string]$Root, [string]$Path) {
 
 function Copy-Safe([string]$Relative) {
     $src = Join-Path $SourceDir $Relative
-    if (-not (Test-Path -LiteralPath $src)) { return }
     $dst = Join-Path $InstallDir $Relative
     $parent = Split-Path -Parent $dst
     if (-not (Test-Path -LiteralPath $parent)) {
@@ -86,9 +90,13 @@ function Copy-Safe([string]$Relative) {
         $dstHash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash
         if ($srcHash -eq $dstHash) { return }
         $backup = "$dst.bak-$Stamp"
-        Copy-Item -LiteralPath $dst -Destination $backup -Force
+        if (Test-Path -LiteralPath $backup) { Fail "Backup already exists: $backup" }
     }
-    Copy-Item -LiteralPath $src -Destination $dst -Force
+    # Replace the file itself, without writing through links to unrelated files.
+    $temp = "$dst.new-$Stamp"
+    [IO.File]::Copy($src, $temp, $false)
+    if (Test-Path -LiteralPath $dst) { [IO.File]::Replace($temp, $dst, $backup) }
+    else { [IO.File]::Move($temp, $dst) }
 }
 
 # Locate the same interpreter that bin\paq.cmd would use: python, then py -3.
@@ -155,9 +163,13 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
 $InstallDir = Get-FullPath $InstallDir
 if ($InstallDir -eq [IO.Path]::GetPathRoot($InstallDir)) { Fail "Refusing drive root install dir: $InstallDir" }
 Test-ReparseAncestors $InstallDir
-$Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$Stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)
 $MarkerName = '.personal-memory-archive-install.json'
 $MarkerPath = Join-Path $InstallDir $MarkerName
+Test-ReparseAncestors $MarkerPath
+if ((Test-UnderRoot $SourceDir $InstallDir) -or (Test-UnderRoot $InstallDir $SourceDir)) {
+    Fail "Use separate source and install directories. Never install from the live copy."
+}
 $InstallId = [guid]::NewGuid().ToString()
 $oldMarker = $null
 $oldVersion = ''
@@ -170,12 +182,15 @@ if (Test-Path -LiteralPath $InstallDir) {
             Fail "Refusing non-empty directory without this tool's marker: $InstallDir. Choose an empty directory or an existing owned install."
         }
     } else {
-        try { $oldMarker = Get-Content -LiteralPath $MarkerPath -Raw | ConvertFrom-Json } catch { Fail "Invalid install marker: $MarkerPath" }
+        try { $oldMarker = Get-Content -LiteralPath $MarkerPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { Fail "Invalid install marker: $MarkerPath" }
         if ((Get-Prop $oldMarker 'tool') -ne 'personal-memory-archive') { Fail "Marker is not owned by this tool: $MarkerPath" }
         if ((Get-FullPath (Get-Prop $oldMarker 'install_dir')) -ne $InstallDir) { Fail "Marker install_dir does not match: $MarkerPath" }
         $oldId = Get-Prop $oldMarker 'install_id'
         if ($oldId) { $InstallId = [string]$oldId }
         $oldVersion = [string](Get-Prop $oldMarker 'version')
+        if ($oldVersion -and [version]$oldVersion -gt [version]$toolVersion) {
+            Fail "Refusing downgrade from $oldVersion to $toolVersion."
+        }
     }
 } else {
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
@@ -184,6 +199,14 @@ if (Test-Path -LiteralPath $InstallDir) {
 $relativeFiles = @(
     'bin\paq.cmd',
     'bin\paq.py',
+    'bin\pawiki.cmd',
+    'bin\pawiki.py',
+    'integrations\openknowledge\bridge.mjs',
+    'integrations\openknowledge\package.json',
+    'integrations\openknowledge\package-lock.json',
+    '.agents\skills\personal-archive\references\codex-closeout.md',
+    '.agents\skills\personal-archive\references\openknowledge.md',
+    '.agents\skills\personal-archive\scripts\record_milestone.py',
     'scripts\install.ps1',
     'scripts\uninstall.ps1',
     'README.md',
@@ -191,10 +214,35 @@ $relativeFiles = @(
     'AGENTS.md',
     'LICENSE'
 )
-foreach ($file in (Get-ChildItem (Join-Path $SourceDir 'personal_archive') -File -Filter '*.py')) {
-    $relativeFiles += 'personal_archive\' + $file.Name
+foreach ($module in @('__init__','__main__','cli','errors','memory','render','service','store','util','validation','validity','wiki')) {
+    $relativeFiles += 'personal_archive\' + $module + '.py'
 }
 $relativeFiles += '.agents\skills\personal-archive\SKILL.md'
+
+$dataDir = Join-Path $InstallDir 'data'
+$storePath = Join-Path $dataDir 'store.json'
+if ($Initialize) {
+    Test-ReparseAncestors $storePath
+    if ($env:PERSONAL_ARCHIVE_HOME -and (Get-FullPath $env:PERSONAL_ARCHIVE_HOME) -ne $dataDir) {
+        Fail "PERSONAL_ARCHIVE_HOME points elsewhere. Refusing to initialize another archive."
+    }
+    if ((Test-Path -LiteralPath $dataDir) -and -not (Test-Path -LiteralPath $storePath -PathType Leaf)) {
+        if (-not (Test-Path -LiteralPath $dataDir -PathType Container) -or
+            @(Get-ChildItem -LiteralPath $dataDir -Force).Count -ne 0) {
+            Fail "Existing data directory without store.json. Inspect it before initialization."
+        }
+    }
+}
+foreach ($rel in $relativeFiles) {
+    $src = Join-Path $SourceDir $rel
+    $dst = Join-Path $InstallDir $rel
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { Fail "Incomplete release: missing $rel" }
+    Test-ReparseAncestors $dst
+    if (Test-Path -LiteralPath $dst -PathType Container) { Fail "Expected file, found directory: $dst" }
+}
+$preflight = 'import sys; sys.path.insert(0, sys.argv[1]); from personal_archive.cli import build_parser; build_parser()'
+& $python.Source @pythonArgs -B -c $preflight $SourceDir
+if ($LASTEXITCODE -ne 0) { Fail "Source package is incomplete or cannot run with this Python." }
 
 # Decide whether this run manages a user-level Agent skill.
 # Default is program-only: no ~/.agents write, no global config change.
@@ -235,6 +283,9 @@ if ($installSkill) {
     $skillDir = Join-Path $SkillRoot $SkillName
     $skillMarker = Join-Path $skillDir '.personal-memory-archive-skill.json'
     $skillFile = Join-Path $skillDir 'SKILL.md'
+    if (Test-UnderRoot $dataDir $skillDir) { Fail "Skill directory cannot be inside archive data." }
+    Test-ReparseAncestors $skillMarker
+    Test-ReparseAncestors $skillFile
     if (Test-Path -LiteralPath $skillDir) {
         if (-not (Test-Path -LiteralPath $skillDir -PathType Container)) { Fail "Skill path is not a directory: $skillDir" }
         if (-not (Test-Path -LiteralPath $skillMarker)) {
@@ -243,7 +294,7 @@ if ($installSkill) {
                 Fail "Refusing existing non-owned skill dir: $skillDir. Use -SkillName <unique> or run a program-only install."
             }
         } else {
-            try { $oldSkillMarker = Get-Content -LiteralPath $skillMarker -Raw | ConvertFrom-Json } catch { Fail "Invalid skill marker: $skillMarker" }
+            try { $oldSkillMarker = Get-Content -LiteralPath $skillMarker -Raw -Encoding UTF8 | ConvertFrom-Json } catch { Fail "Invalid skill marker: $skillMarker" }
             if ((Get-Prop $oldSkillMarker 'tool') -ne 'personal-memory-archive' -or (Get-FullPath (Get-Prop $oldSkillMarker 'install_dir')) -ne $InstallDir) {
                 Fail "Skill marker is not owned by this install: $skillMarker"
             }
@@ -256,10 +307,27 @@ if ($installSkill) {
     }
 }
 
+function Write-ManagedText([string]$Path, [string]$Text, [bool]$KeepOld) {
+    $tmp = "$Path.new-$Stamp"
+    $backup = "$Path.bak-$Stamp"
+    if ((Test-Path -LiteralPath $tmp) -or (Test-Path -LiteralPath $backup)) { Fail "Temporary path in use." }
+    [IO.File]::WriteAllText($tmp, $Text + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+    if (Test-Path -LiteralPath $Path) {
+        [IO.File]::Replace($tmp, $Path, $backup)
+        if (-not $KeepOld) { Remove-Item -LiteralPath $backup -Force }
+    } else { [IO.File]::Move($tmp, $Path) }
+}
+
+# All file and skill ownership checks have finished. A marker makes a failed
+# first copy retryable without changing ownership of a non-empty directory.
+if (-not $oldMarker) {
+    $initial = @{tool='personal-memory-archive';schema=2;install_dir=$InstallDir;install_id=$InstallId;version='';files=@();codex_skill=$null}
+    Write-ManagedText $MarkerPath ($initial | ConvertTo-Json -Depth 4) $false
+}
 foreach ($relative in $relativeFiles) { Copy-Safe $relative }
 
 # Verify the version actually present in the install directory, not just the source tree.
-Push-Location $InstallDir
+Push-Location -LiteralPath $InstallDir
 try {
     $installedProbe = (& $python.Source @pythonArgs -m personal_archive --version 2>&1 | Out-String).Trim()
     $installedExit = $LASTEXITCODE
@@ -271,38 +339,7 @@ if ($installedExit -ne 0 -or $installedProbe -ne $expectedProbe) {
     Fail "Installed files do not report version $toolVersion (expected '$expectedProbe', got '$installedProbe', exit $installedExit). The copy is incomplete; rerun or re-clone the repository."
 }
 
-# Remove example/fixture files copied by earlier releases. Only files listed in the old
-# marker AND still hash-identical are deleted; user-modified files are kept and reported.
-$newFiles = @{}
-foreach ($relative in $relativeFiles) { $newFiles[$relative.ToLowerInvariant()] = $true }
-$prunedExamples = @()
-$keptExamples = @()
-$oldFiles = Get-Prop $oldMarker 'files'
-if ($oldFiles) {
-    foreach ($entry in @($oldFiles)) {
-        $relative = [string](Get-Prop $entry 'path')
-        if ([string]::IsNullOrWhiteSpace($relative)) { continue }
-        if ($newFiles.ContainsKey($relative.ToLowerInvariant())) { continue }
-        if ($relative -notmatch '(?i)^examples\\') { continue }
-        $full = Get-FullPath (Join-Path $InstallDir $relative)
-        if (-not (Test-UnderRoot $InstallDir $full)) { continue }
-        if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
-        $hash = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash
-        if ($hash -eq [string](Get-Prop $entry 'sha256')) {
-            Remove-Item -LiteralPath $full -Force
-            $prunedExamples += $relative
-        } else {
-            $keptExamples += $relative
-        }
-    }
-}
-$examplesDir = Join-Path $InstallDir 'examples'
-if (Test-Path -LiteralPath $examplesDir -PathType Container) {
-    if (@(Get-ChildItem -LiteralPath $examplesDir -Force).Count -eq 0) {
-        Remove-Item -LiteralPath $examplesDir -Force
-    }
-}
-
+# Legacy assets, local notes, runtime directories and data are deliberately left alone.
 $manifestFiles = @()
 foreach ($relative in $relativeFiles) {
     $full = Join-Path $InstallDir $relative
@@ -322,7 +359,7 @@ if ($skillPlan) {
     $wrapper = @"
 ---
 name: $SkillName
-description: Read this skill before querying the local personal memory archive installed on this machine.
+description: Query or correct the local personal archive, record verified project milestones, review metrics or hand off a completed project for human approval.
 ---
 # Personal Memory Archive
 
@@ -331,20 +368,21 @@ Version: $toolVersion
 Read-only entry: $InstallDir\bin\paq.cmd
 Manual: $InstallDir\AGENTS.md
 Full skill manual: $InstallDir\.agents\skills\personal-archive\SKILL.md
+Milestone script: $InstallDir\.agents\skills\personal-archive\scripts\record_milestone.py
+Optional local Wiki: $InstallDir\bin\pawiki.cmd
 
-Use the read-only entry from any working directory. Do not read the archive wholesale.
-For writes, use the management CLI candidate/review flow described in the full manual.
+Read the installed full manual first. Use the read-only entry from any working directory.
+Limit reads to relevant records. Follow the manual for authorized writes and human approval.
 This wrapper is generated by the installer; do not edit it by hand.
 "@
+    $replaceWrapper = $true
     if (Test-Path -LiteralPath $skillPlan.file) {
-        $oldText = (Get-Content -LiteralPath $skillPlan.file -Raw).TrimStart([char]0xFEFF)
+        $oldText = (Get-Content -LiteralPath $skillPlan.file -Raw -Encoding UTF8).TrimStart([char]0xFEFF)
         $oldNormalized = ($oldText -replace "`r`n", "`n").TrimEnd()
         $newNormalized = ($wrapper -replace "`r`n", "`n").TrimEnd()
-        if ($oldNormalized -ne $newNormalized) {
-            Copy-Item -LiteralPath $skillPlan.file -Destination "$($skillPlan.file).bak-$Stamp" -Force
-        }
+        $replaceWrapper = $oldNormalized -cne $newNormalized
     }
-    Set-Content -LiteralPath $skillPlan.file -Value $wrapper -Encoding UTF8
+    if ($replaceWrapper) { Write-ManagedText $skillPlan.file $wrapper $true }
     $wrapperHash = (Get-FileHash -LiteralPath $skillPlan.file -Algorithm SHA256).Hash
     $skillMarkerObj = [pscustomobject]@{
         tool = 'personal-memory-archive'
@@ -355,7 +393,7 @@ This wrapper is generated by the installer; do not edit it by hand.
         skill_dir = $skillPlan.dir
         skill_file_sha256 = $wrapperHash
     }
-    $skillMarkerObj | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $skillPlan.marker -Encoding UTF8
+    Write-ManagedText $skillPlan.marker ($skillMarkerObj | ConvertTo-Json -Depth 5) $false
     $skillInfo = [pscustomobject]@{
         name = $SkillName
         dir = $skillPlan.dir
@@ -386,25 +424,69 @@ $manifest = [pscustomobject]@{
     files = $manifestFiles
     codex_skill = $skillInfo
 }
-$manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $MarkerPath -Encoding UTF8
+Write-ManagedText $MarkerPath ($manifest | ConvertTo-Json -Depth 8) $false
 
-# Data status is read-only. The installer never creates, initializes, or writes data\.
-$dataDir = Join-Path $InstallDir 'data'
-$storePath = Join-Path $dataDir 'store.json'
+# Never deserialize or migrate an existing archive during setup.
+if ($Initialize -and -not (Test-Path -LiteralPath $storePath)) {
+    Push-Location -LiteralPath $InstallDir
+    try {
+        & $python.Source @pythonArgs -B -m personal_archive --home $dataDir init | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $storePath -PathType Leaf)) {
+            Fail "Archive initialization failed. Check the data directory before retrying."
+        }
+    } finally { Pop-Location }
+}
 $dataState = 'missing'
-$entryCount = $null
 if (Test-Path -LiteralPath $storePath -PathType Leaf) {
     $dataState = 'initialized'
-    try {
-        $stateJson = Get-Content -LiteralPath $storePath -Raw | ConvertFrom-Json
-        if ($stateJson -and $stateJson.PSObject.Properties['entries']) {
-            $entryCount = @($stateJson.entries.PSObject.Properties).Count
-        }
-    } catch {
-        $dataState = 'unreadable'
-    }
 } elseif (Test-Path -LiteralPath $dataDir -PathType Container) {
     $dataState = 'directory'
+}
+
+# Optional dependency bootstrap uses a new directory. Never run npm ci over
+# existing files, a vault, or an installation with locally changed dependencies.
+if ($WithWiki) {
+    $wikiDir = Join-Path $InstallDir 'integrations\openknowledge'
+    $modules = Join-Path $wikiDir 'node_modules'
+    Test-ReparseAncestors $modules
+    $node = Get-Command node -ErrorAction SilentlyContinue | Select-Object -First 1
+    $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $node -or -not $npm -or [int](& $node.Source -p 'process.versions.node.split(String.fromCharCode(46))[0]') -lt 24) {
+        Fail "Core installed. Optional Wiki requires Node.js 24+ and npm. Install them and rerun with -WithWiki."
+    }
+    if (-not (Test-Path -LiteralPath $modules)) {
+        $stageDir = Join-Path $InstallDir ('.pma-stage-' + $Stamp)
+        if (Test-Path -LiteralPath $stageDir) { Fail "Stage directory already exists." }
+        New-Item -ItemType Directory -Path $stageDir | Out-Null
+        foreach ($name in 'package.json','package-lock.json') {
+            [IO.File]::Copy((Join-Path $wikiDir $name), (Join-Path $stageDir $name), $false)
+        }
+        Push-Location -LiteralPath $stageDir
+        try {
+            & $npm.Source ci --no-fund --no-audit --ignore-scripts
+            if ($LASTEXITCODE -ne 0) { Fail "Core installed. Wiki dependencies could not be downloaded; retry with -WithWiki." }
+        } finally { Pop-Location }
+        $from = Join-Path $stageDir 'node_modules'
+        Test-ReparseAncestors $from
+        Test-ReparseAncestors $modules
+        if (-not (Test-UnderRoot $InstallDir $from) -or -not (Test-UnderRoot $InstallDir $modules) -or
+            (Resolve-Path -LiteralPath $from).Path -ne $from -or (Test-Path -LiteralPath $modules)) {
+            Fail "Unexpected Wiki dependency paths."
+        }
+        [IO.Directory]::Move($from, $modules)
+        foreach ($name in 'package.json','package-lock.json') {
+            Remove-Item -LiteralPath (Join-Path $stageDir $name) -Force
+        }
+        [IO.Directory]::Delete($stageDir, $false)
+    }
+    Push-Location -LiteralPath $wikiDir
+    try {
+        & $npm.Source ls --depth=0 --offline | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $modules '@inkeep\open-knowledge\dist\cli.mjs'))) {
+            Fail "Core installed. Existing Wiki dependencies are incomplete; preserve the old node_modules elsewhere, then retry -WithWiki."
+        }
+    } finally { Pop-Location }
+    if (-not $Quiet) { Write-Host "Optional Wiki dependencies ready. See INSTALL.md to bind an empty vault." }
 }
 
 if (-not $Quiet) {
@@ -427,13 +509,9 @@ if (-not $Quiet) {
     Write-Host "Version check (same directory):"
     Write-Host "  $pyLabel -m personal_archive --version"
     if ($dataState -eq 'initialized') {
-        $countText = if ($null -ne $entryCount) { ", $entryCount entries" } else { '' }
-        Write-Host "Data: $dataDir (already initialized$countText; left untouched)"
+        Write-Host "Data: $dataDir (store.json present; existing data is kept)"
         Write-Host "Next (copy):"
         Write-Host "  & `"$InstallDir\bin\paq.cmd`" personal search --keyword <word> --format json"
-    } elseif ($dataState -eq 'unreadable') {
-        Write-Host "Data: $dataDir (store.json exists but could not be read; left untouched)"
-        Write-Host "Next: inspect or restore the file before writing; do not re-init over it."
     } elseif ($dataState -eq 'directory') {
         Write-Host "Data: $dataDir (directory exists, but no store.json yet; left untouched)"
         Write-Host "Next (copy):"
@@ -454,12 +532,6 @@ if (-not $Quiet) {
         Write-Host "User-level skill: kept unchanged at $($skillInfo.skill_file)"
     } else {
         Write-Host "User-level skill: not installed (program-only default; add -InstallUserSkill if your Agent reads ~/.agents/skills)."
-    }
-    if ($prunedExamples.Count -gt 0) {
-        Write-Host "Removed example files copied by an earlier release: $($prunedExamples -join ', ')"
-    }
-    if ($keptExamples.Count -gt 0) {
-        Write-Host "Kept modified example files (left untouched): $($keptExamples -join ', ')"
     }
     Write-Host "Uninstall: & `"$InstallDir\scripts\uninstall.ps1`" -InstallDir `"$InstallDir`""
     Write-Host "Uninstall keeps data, the install marker, and any unknown/modified files."

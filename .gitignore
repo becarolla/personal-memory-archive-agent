@@ -1,5 +1,9 @@
 # 本地数据：不进入 Git
 data/
+/OpenKnowledge/
+/integrations/openknowledge/node_modules/
+.personal-memory-archive-install.json
+.pma-stage-*/
 
 # Python 缓存
 __pycache__/

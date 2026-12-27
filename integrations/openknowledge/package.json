@@ -1,0 +1,11 @@
+{
+  "name": "personal-archive-openknowledge",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "dependencies": {
+    "@inkeep/open-knowledge": "0.89.20",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "yaml": "2.8.4"
+  }
+}

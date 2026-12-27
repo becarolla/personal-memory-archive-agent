@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from .store import Store, atomic_write_text
+from .validity import metric_label, metric_rows
 from .memory import memory_availability
-from .util import display_text
+from .util import closeout_changed, decision_scope, display_text, milestone_replacements, project_responsibility, resume_permissions
 
 KIND_LABELS = {
     "experience": "经历",
@@ -25,11 +26,13 @@ KIND_LABELS = {
     "memory": "通用记忆",
 }
 STATUS_LABELS = {
+    "superseded": "已由新版替代",
+    "recorded": "已自动记录（内部项目节点）",
     "pending": "待审核",
     "approved": "已批准",
     "rejected": "已驳回",
 }
-EXTERNAL_LABELS = {"approved": "已批准", "not_approved": "未批准"}
+EXTERNAL_LABELS = {"approved": "已批准", "not_approved": "未批准", "resume_only": "仅限获准条目的求职简历用途"}
 
 
 def _one_line(value: Any) -> str:
@@ -67,6 +70,83 @@ def _bullets(items: list[str], empty: str = "未知") -> str:
     return "\n".join(f"- {_one_line(item)}" for item in items)
 
 
+def decision_lines(events, reference=None):
+    """按该版本的职责分工呈现，原始讨论过程保留在节点证据中。"""
+    replaced = milestone_replacements(events)
+    owners = project_responsibility(events)
+    lines = []
+    if owners:
+        lines.extend(["## 职责分工", "", f"- 产品与项目负责人　{_one_line(owners['product_project'])}",
+                      f"- 代码实现负责人　{_one_line(owners['code'])}", ""])
+    for scope, title in (("product_project", "关键产品决策与判断"), ("code", "代码实现")):
+        group = [e for e in events if e.get("decision") and e.get("effective",True)
+                 and e["key"] not in replaced and decision_scope(e) == scope]
+        if not group:
+            continue
+        heading = title + (" · " + _one_line(owners[scope]) if owners else "")
+        lines.extend(["## " + heading, ""])
+        for event in group:
+            decision = event["decision"]
+            source = reference(event) if reference else _code(event["source_id"])
+            lines.extend(["### " + _one_line(event["fact"]), ""])
+            if not owners and decision.get("roles"):
+                lines.extend([_one_line(decision["roles"]), ""])
+            lines.extend([
+                "**取舍依据**　" + _one_line(decision["reason"]), "",
+                "**结果与局限**　" + _one_line(decision["result"]), "",
+                "依据　" + source, "",
+            ])
+    return lines
+
+
+def metric_lines(events):
+    lines = []
+    for kind, heading in (("actual", "已审核实测"), ("target", "规划目标（不作为实测）")):
+        rows = metric_rows(events, kind)
+        if rows:
+            lines.extend(["## " + heading, ""])
+            for row in rows:
+                notice = "（原件暂不可查）" if row["source_access"] == "unavailable" else ""
+                lines.append("- " + _one_line(metric_label(row)) + notice + "　" + _code(row["key"]))
+            lines.append("")
+    return lines
+
+
+def _milestone_lines(entry: dict[str, Any]) -> list[str]:
+    lines = []
+    lines.extend(metric_lines(entry.get("milestones", [])))
+    if entry.get("historical_closeout") or closeout_changed(entry):
+        prior = entry.get("historical_closeout") or entry["project_closeout"]
+        lines.extend(["## 经历摘要待复核", "", f"原依据已变或无法核实。历史审批见 {_code(prior['candidate_id'])}。", ""])
+    elif entry.get("project_closeout"):
+        lines.extend(["## 已审核的项目经历", "", _quote(entry["project_closeout"]["summary"]), ""])
+    if entry.get("milestones"):
+        lines.extend(["## 项目重大节点", ""])
+    replacements = milestone_replacements(entry.get("milestones", []))
+    for event in entry.get("milestones", []):
+        date = event.get("date") or "日期未注明"
+        successor = replacements.get(event["key"])
+        prefix = f"历史节点，已由 {_code(successor)} 取代 · " if successor else ""
+        if not successor and event.get("dependency_issues"):
+            prefix = "暂停使用 · " + _one_line("、".join(event["dependency_issues"])) + " · "
+        if event.get("source_access") == "unavailable" or event.get("access_warnings"):
+            prefix += "原件暂不可查 · "
+        lines.append(f"- {prefix}{date} · {_one_line(event['type'])} · {_one_line(event['fact'])}（{_code(event['source_id'])}）")
+        for ref in event.get("related_projects", []):
+            keys = ref.get("basis") or event.get("pinned_basis", {}).get(ref["id"], [])
+            kind = "背景" if ref.get("mode") == "background" else "依据"
+            lines.append(f"  - {kind}　{_code(ref['id'])} " + "、".join(_code(k) for k in keys))
+    return [*lines, ""] if lines else []
+
+
+def _responsibility_lines(entry):
+    owners = project_responsibility(entry.get("milestones", []))
+    items = entry.get("responsibilities", [])
+    if owners and not items:
+        return []
+    return ["## 其他已登记职责" if owners else "## 职责", "", _bullets(items), ""]
+
+
 def _source_lines(entry: dict[str, Any], sources: dict[str, dict[str, str]]) -> str:
     lines: list[str] = []
     for source_id in entry.get("source_ids", []):
@@ -96,15 +176,15 @@ def render_entry_markdown(
         f"- 类型：{KIND_LABELS.get(entry['kind'], entry['kind'])}",
         f"- 组织：{_one_line(entry.get('organization')) if entry.get('organization') else '未知'}",
         f"- 日期：{_date_range(entry.get('dates', {}))}",
+        f"- 归档状态：{STATUS_LABELS.get(review.get('status'), review.get('status'))}（版本 {entry.get('version')}）"
+        if review.get("status") == "recorded" else
         f"- 审核状态：{STATUS_LABELS.get(review.get('status'), review.get('status'))}"
         f"（版本 {entry.get('version')}，审核人 {_one_line(review.get('reviewer'))}，"
         f"{_one_line(review.get('reviewed_at'))}）",
         f"- 对外使用：{EXTERNAL_LABELS.get(external_use, external_use)}",
         "",
-        "## 职责",
-        "",
-        _bullets(entry.get("responsibilities", [])),
-        "",
+        *decision_lines(entry.get("milestones", [])),
+        *_responsibility_lines(entry),
         "## 个人贡献",
         "",
         _bullets(entry.get("personal_contribution", [])),
@@ -113,6 +193,7 @@ def render_entry_markdown(
         "",
         _bullets(entry.get("team_results", [])),
         "",
+        *_milestone_lines(entry),
         "## 未知事实",
         "",
         _bullets(entry.get("unknowns", []), empty="无"),
@@ -124,7 +205,12 @@ def render_entry_markdown(
         "## 对外表述",
         "",
     ]
-    if external_use == "approved" and entry.get("external"):
+    if external_use == "resume_only":
+        allowed = resume_permissions(entry)
+        lines.extend(["仅限求职简历。使用前按编号核对 portfolio。", ""])
+        lines.extend(f"- {_one_line(i['title'])}（{'有效' if allowed[i['key']] else '依据已变，暂停使用'}）"
+                     for i in entry["external"]["items"])
+    elif external_use == "approved" and entry.get("external"):
         external = entry["external"]
         if external.get("summary"):
             lines.extend([_quote(external["summary"]), ""])
@@ -136,9 +222,10 @@ def render_entry_markdown(
 
     lines.extend(["## 版本历史", ""])
     for record in entry.get("versions", []):
+        actor_label = "记录方" if record.get("review", {}).get("status") == "recorded" else "审核人"
         lines.append(
             f"- v{record.get('version')}：{_one_line(record.get('recorded_at'))}，"
-            f"审核人 {_one_line(record.get('reviewer'))}，"
+            f"{actor_label} {_one_line(record.get('reviewer'))}，"
             f"状态 {_one_line(record.get('review', {}).get('status'))}"
         )
     lines.extend(
@@ -423,7 +510,46 @@ def write_entry_markdown(
     return path
 
 
-def render_candidate_markdown(candidate: dict[str, Any]) -> str:
+def render_candidate_markdown(candidate: dict[str, Any], *, decision_reference=None) -> str:
+    body = _candidate_body(candidate, decision_reference)
+    if candidate.get("invalid_reason") == "basis_changed":
+        detail = "、".join(candidate.get("dependency_issues", []))
+        return ("**依据已变，需重新送审。** 当前项目版本为 "
+                f"{candidate['current_version']}。下方保留原稿和当时的审核状态。\n\n"
+                + (_quote(detail) + "\n\n" if detail else "")
+                + body)
+    return body
+
+
+def _candidate_body(candidate: dict[str, Any], decision_reference=None) -> str:
+    if candidate["operation"] == "metric":
+        payload = candidate["payload"]
+        label = "撤销指标" if payload.get("revoke") else metric_label(payload["metric"])
+        lines = ["# " + _one_line(label), "", _one_line(payload["title"]),
+                 "候选 " + _code(candidate["candidate_id"]) + f" · v{candidate['base_version']}",
+                 "审核状态　" + STATUS_LABELS.get(candidate["status"],candidate["status"]),
+                 "节点 " + _code(payload["key"])]
+        if payload.get("supersedes"):
+            lines.append("取代 " + _code(payload["supersedes"]))
+        lines.append("来源 " + _code(payload["sources"][0]["locator"]))
+        return "\n\n".join(lines)
+    if candidate["operation"] == "closeout":
+        payload = candidate["payload"]
+        refs = {s["source_id"]: s for s in payload["sources"]}
+        claims = [f"{c['fact']}（{c['source_id']}）" for c in payload["contributions"]]
+        return "\n".join([
+            f"# 项目经历草稿 · {_one_line(payload['title'])}", "",
+            f"- 候选编号：{_code(candidate['candidate_id'])}",
+            f"- 项目编号：{_code(candidate['entry_id'])}，依据版本 {candidate['base_version']}",
+            f"- 状态：{STATUS_LABELS.get(candidate['status'], candidate['status'])}",
+            *([f"- 新版候选：{_code(candidate['replaced_by'])}"] if candidate.get("replaced_by") else []),
+            "", "## 经历摘要", "", _quote(payload["summary"]), "",
+            *decision_lines(payload["milestones"], decision_reference),
+            "## 此前记录的个人贡献", "", _bullets(payload["existing_contribution"]), "",
+            "## 本次提请确认的个人贡献", "", _bullets(claims, empty="本次没有新增归因"), "",
+            *_milestone_lines(payload), "## 来源引用", "",
+            _source_lines({"source_ids": list(refs)}, refs), "",
+        ])
     if candidate["kind"] == "memory":
         return render_memory_candidate_markdown(candidate)
     payload = candidate["payload"]
@@ -543,6 +669,11 @@ def render_candidate_markdown(candidate: dict[str, Any]) -> str:
     lines.extend(source_lines or ["- 无"])
     lines.extend(["", "### 建议的对外表述", ""])
     if external:
+        if external.get("scope") == "job_resume":
+            lines.extend(["**范围限于下列事实的求职简历用途。** 其他用途需另行授权。", ""])
+            for item in external["items"]:
+                lines.extend(["### " + _one_line(item["title"]), "", _quote(item["facts"]), "",
+                              "关联节点　" + "、".join(_code(k) for k in item["basis"]), ""])
         if external.get("summary"):
             lines.extend([_quote(external["summary"]), ""])
         for item in external.get("highlights", []):
@@ -566,6 +697,11 @@ def render_candidate_markdown(candidate: dict[str, Any]) -> str:
 
 def render_query_markdown(result: dict[str, Any]) -> str:
     if result.get("view") == "portfolio":
+        if result.get("scope") == "job_resume":
+            lines = ["# 仅限求职简历", "", "仅下列事实获准用于求职简历。其他用途须另行授权。", ""]
+            for item in result["items"]:
+                lines.extend(["## " + _one_line(item["title"]), "", _code(item["key"]), "", _quote(item["facts"]), ""])
+            return "\n".join(lines)
         lines = [
             f"# 作品集条目 {_code(result['id'])}",
             "",
@@ -596,10 +732,8 @@ def render_query_markdown(result: dict[str, Any]) -> str:
         f"- 日期：{_date_range(result.get('dates', {}))}",
         f"- 审核状态：{STATUS_LABELS.get(result.get('review_status'), result.get('review_status'))}",
         "",
-        "## 职责",
-        "",
-        _bullets(result.get("responsibilities", [])),
-        "",
+        *decision_lines(result.get("milestones", [])),
+        *_responsibility_lines(result),
         "## 个人贡献",
         "",
         _bullets(result.get("personal_contribution", [])),
@@ -608,6 +742,7 @@ def render_query_markdown(result: dict[str, Any]) -> str:
         "",
         _bullets(result.get("team_results", [])),
         "",
+        *_milestone_lines(result),
         "## 未知事实",
         "",
         _bullets(result.get("unknowns", []), empty="无"),
@@ -635,16 +770,17 @@ def render_history_markdown(result: dict[str, Any]) -> str:
     ]
     for record in result.get("versions", []):
         snapshot = record.get("snapshot", {})
+        actor_label = "记录方" if record.get("review", {}).get("status") == "recorded" else "审核人"
         lines.extend(
             [
                 f"## v{record.get('version')}",
                 "",
                 f"- 记录时间：{_one_line(record.get('recorded_at'))}",
-                f"- 审核人：{_one_line(record.get('reviewer'))}",
+                f"- {actor_label}：{_one_line(record.get('reviewer'))}",
                 f"- 审核状态：{_one_line(record.get('review', {}).get('status'))}",
                 f"- 标题：{_one_line(snapshot.get('title'))}",
                 f"- 日期：{_date_range(snapshot.get('dates', {}))}",
-                f"- 候选：{_code(record.get('candidate_id', ''))}",
+                *([f"- 候选：{_code(record['candidate_id'])}"] if record.get("candidate_id") else []),
                 "",
             ]
         )
@@ -661,6 +797,7 @@ def render_candidate_list_markdown(candidates: list[dict[str, Any]]) -> str:
             f"{KIND_LABELS.get(candidate['kind'], candidate['kind'])} · "
             f"{_one_line(candidate.get('title'))} · "
             f"{STATUS_LABELS.get(candidate['status'], candidate['status'])} · "
+            f"{'依据已变，需重新送审 · ' if candidate.get('invalid_reason') == 'basis_changed' else ''}"
             f"目标 {_code(candidate['entry_id'])}"
         )
     lines.append("")
