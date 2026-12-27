@@ -206,6 +206,7 @@ $relativeFiles = @(
     'integrations\openknowledge\package-lock.json',
     '.agents\skills\personal-archive\references\codex-closeout.md',
     '.agents\skills\personal-archive\references\openknowledge.md',
+    '.agents\skills\personal-archive\references\project-access.md',
     '.agents\skills\personal-archive\scripts\record_milestone.py',
     'scripts\install.ps1',
     'scripts\uninstall.ps1',
@@ -214,7 +215,7 @@ $relativeFiles = @(
     'AGENTS.md',
     'LICENSE'
 )
-foreach ($module in @('__init__','__main__','cli','errors','memory','render','service','store','util','validation','validity','wiki')) {
+foreach ($module in @('__init__','__main__','cli','errors','memory','project_access','render','service','store','util','validation','validity','wiki')) {
     $relativeFiles += 'personal_archive\' + $module + '.py'
 }
 $relativeFiles += '.agents\skills\personal-archive\SKILL.md'
@@ -369,6 +370,7 @@ Read-only entry: $InstallDir\bin\paq.cmd
 Manual: $InstallDir\AGENTS.md
 Full skill manual: $InstallDir\.agents\skills\personal-archive\SKILL.md
 Milestone script: $InstallDir\.agents\skills\personal-archive\scripts\record_milestone.py
+Project authorization guide: $InstallDir\.agents\skills\personal-archive\references\project-access.md
 Optional local Wiki: $InstallDir\bin\pawiki.cmd
 
 Read the installed full manual first. Use the read-only entry from any working directory.

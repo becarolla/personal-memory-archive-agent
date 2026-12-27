@@ -9,6 +9,8 @@ import sys
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--file", required=True, help="UTF-8 节点文件，或 - 从标准输入读取")
+    parser.add_argument("--workspace", help="已授权的项目根目录绝对路径")
+    parser.add_argument("--token", help="文档核对令牌")
     parser.add_argument("--codex", action="store_true", help="Codex 项目收尾时同时生成待审核候选")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[4]
@@ -21,6 +23,10 @@ def main() -> int:
     from personal_archive.cli import main as run_archive
 
     command = ["--home", str(home), "project", "milestone", "--file", args.file]
+    if args.workspace:
+        command.extend(["--workspace", args.workspace])
+    if args.token:
+        command.extend(["--token", args.token])
     if args.codex:
         command.append("--codex")
     return run_archive(command)

@@ -6,7 +6,7 @@
 >
 > 请帮我安装 https://github.com/becarolla/personal-memory-archive-agent 。先检查是否已有安装。已有就原地升级并保留数据；首次安装请创建空库。按 INSTALL.md 验证版本和查询入口。
 
-**当前版本 0.3.0**　Windows 10/11 · Python 3.12+ · Git · MIT
+**当前版本 0.4.0**　Windows 10/11 · Python 3.12+ · Git · MIT
 
 核心功能使用 Python 标准库。默认不安装用户级技能，不修改全局配置。OpenKnowledge 为可选功能，需要 Node.js 24+ 和 npm。
 
@@ -42,6 +42,12 @@ if ($LASTEXITCODE -ne 0) { throw "Update failed" }
 ```
 
 升级保留已有档案、审核记录、历史版本、待审稿和自定义技能位置。安装器仅替换清单内的程序文件，改动过的旧文件留有备份。若发现原目录没有标记或升级后查询意外为空，请先核实路径和 `PERSONAL_ARCHIVE_HOME`，不要另建空库。
+
+## 0.4.0 新增持续授权与项目补漏
+
+用户可为已有项目登记工作目录、别名和允许核对的文档。使用目录、别名或项目 ID 都能找到同一份记录。授权只覆盖内部重大节点及收尾送审，可随时撤销。个人贡献和对外使用仍须本人批准。
+
+按[项目授权与补漏说明](.agents/skills/personal-archive/references/project-access.md)运行 `project watch` 查看文档变化，核实后再写入或确认无遗漏。检查令牌可拦截过期证据。自动巡检需要用户另行在本机 Agent 中设置日程。安装或升级时不会授予项目权限、创建定时任务或扫描其他目录。
 
 ## 0.3.0 的主要变化
 

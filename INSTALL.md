@@ -1,6 +1,6 @@
 # Windows 安装与升级指南
 
-本仓库通过 `main` 分发，程序版本由 `personal_archive/__init__.py` 提供。当前版本为 **0.3.0**。仅发布程序、技能、安装工具及可选 Wiki 接入文件。请将真实数据留在仓库外。
+本仓库通过 `main` 分发，程序版本由 `personal_archive/__init__.py` 提供。当前版本为 **0.4.0**。仅发布程序、技能、安装工具及可选 Wiki 接入文件。请将真实数据留在仓库外。
 
 ## 给安装助手
 
@@ -33,7 +33,7 @@ if ($LASTEXITCODE -ne 0) { throw "Setup failed" }
 
 只想装程序时省略 `-Initialize`。稍后可用同一安装命令添加空库。已有 `store.json` 时不会重建它。目录里已有数据文件却找不到 `store.json` 时，先检查原文件或恢复备份。
 
-## 0.1.x / 0.2.x 原地升级与重复安装
+## 0.1.x / 0.2.x / 0.3.x 原地升级与重复安装
 
 请退出正在修改数据的任务，保留原目录和其中的安装标记。建议将完整 `data\` 和已绑定的 Wiki 备份到受信任的本地位置。下面按原目录更新并校验 `store.json`，没有初始化过的旧安装也可更新。
 
@@ -62,7 +62,7 @@ python -m personal_archive --help
 & "$archive\bin\paq.cmd" personal search --keyword "test" --format json
 ```
 
-版本应为 `personal_archive 0.3.0`。新空库查询返回 `[]`。仅安装程序尚未初始化时，最后一条会报告数据目录不存在。旧库用一个已知关键词复核。管理命令在安装目录执行，明确指定 `--home`。只读入口可从任意工作目录使用绝对路径调用，拒绝管理命令及 `--home`。如果设置了 `PERSONAL_ARCHIVE_HOME`，只读查询会使用该目录。模拟时须使用独立的绝对路径，环境变量和管理命令的 `--home` 保持一致。
+版本应为 `personal_archive 0.4.0`。新空库查询返回 `[]`。仅安装程序尚未初始化时，最后一条会报告数据目录不存在。旧库用一个已知关键词复核。管理命令在安装目录执行，明确指定 `--home`。只读入口可从任意工作目录使用绝对路径调用，拒绝管理命令及 `--home`。如果设置了 `PERSONAL_ARCHIVE_HOME`，只读查询会使用该目录。模拟时须使用独立的绝对路径，环境变量和管理命令的 `--home` 保持一致。
 
 ## 可选功能
 
@@ -102,6 +102,20 @@ if (!(Test-Path -LiteralPath "$data\openknowledge.json")) {
 ```
 
 打开时启动本机回环服务。既有项目可用 `bin\pawiki.cmd open --id <项目ID>` 按需接入。Wiki 与档案审批分别核对，必要时用 `bin\pawiki.cmd pending` 和 `bin\pawiki.cmd sync --pending` 补传。可选依赖失败时核心程序仍可用。若已有依赖不完整，请保留旧依赖目录并检查提示，不要清空资料目录。
+
+## 可选的项目授权和文档检查
+
+升级默认保留原数据目录及其中的 `project-bindings.json`（如果存在）。无绑定的项目沿用原有明确授权流程，升级后不自动开通权限。先按[项目授权说明](.agents/skills/personal-archive/references/project-access.md)核对项目 ID、工作区、资料范围和用户授权，再执行绑定。
+
+在安装目录运行以下命令查看已授权项目文档的变化。请把数据路径换成实际使用的档案库。新安装未登记任何项目时返回 `[]`。
+
+```powershell
+Set-Location -LiteralPath $archive
+$data = Join-Path $archive 'data'
+python -m personal_archive --home "$data" project watch
+```
+
+已绑定的项目记录节点时提供 `--workspace`。做定期补漏时同时提供本次 `--token`，先查回收据再确认已核对。需要定期检查时，请由用户在自己的 Agent 中设置日程和项目范围。撤销授权使用 `project revoke --id <项目ID>`。存放绑定信息的文件只适用于原本机档案位置。迁移到另一台电脑需重新核实路径与权限。
 
 ## 第一次使用
 

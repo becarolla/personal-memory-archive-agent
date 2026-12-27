@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from . import project_access
 from pathlib import Path
 from typing import Any
 
@@ -396,7 +397,8 @@ class ArchiveService:
 
     # -- 候选 ----------------------------------------------------------
 
-    def record_project_milestone(self, raw: Any, *, codex: bool = False) -> dict[str, Any]:
+    def record_project_milestone(self, raw: Any, *, codex: bool = False,
+                                 workspace=None, token=None) -> dict[str, Any]:
         """原子追加项目事实。公开表述及其批准记录独立于内部里程碑。"""
         fields = dict(raw) if isinstance(raw, dict) else raw
         has_draft = isinstance(fields, dict) and "draft" in fields
@@ -411,6 +413,7 @@ class ArchiveService:
         source = event.pop("source")
         event["source_id"] = source["source_id"]
         with self.store.lock():
+            project_access.require_access(self.store, entry_id, workspace, token)
             state = self.store.load()
             entries = state["entries"]
             entry = entries.get(entry_id)
@@ -933,6 +936,8 @@ class ArchiveService:
             return any(needle in part.casefold() for part in memory_text_parts(entry))
         parts: list[str] = [entry.get("kind", ""), entry.get("title", "")]
         if entry.get("kind") == "project":
+            if needle == entry.get("id", "").casefold():
+                return True
             parts.append("项目")
             if entry.get("project_closeout"):
                 parts.append(entry["project_closeout"]["summary"])
@@ -978,6 +983,8 @@ class ArchiveService:
         if category is None and keyword is None:
             raise ValidationError("至少提供 category 或 keyword，避免全量列出档案")
         state = self.store.load()
+        bindings = project_access.load(self.store) if category in (None, "project") else {}
+        matched = project_access.match_names(bindings, keyword)
         rows: list[dict[str, Any]] = []
         for entry in state["entries"].values():
             kind = entry.get("kind")
@@ -985,7 +992,7 @@ class ArchiveService:
                 continue
             if category is not None and kind != category:
                 continue
-            if keyword is not None and not self._search_matches(entry, keyword):
+            if keyword is not None and entry["id"] not in matched and not self._search_matches(entry, keyword):
                 continue
             is_entry = kind in ENTRY_KINDS
             available = decision = None
@@ -996,6 +1003,9 @@ class ArchiveService:
                     "id": entry["id"],
                     "kind": entry["kind"],
                     "view": "resume" if is_entry else "personal",
+                    **({"internal_milestones": "active" if bindings[entry["id"]]["active"] else "revoked",
+                        "binding_match": entry["id"] in matched}
+                       if entry["id"] in bindings else {}),
                     "title": entry.get("title"),
                     # memory 的 summary 可能保留旧事实，只用于检索，不作为当前值呈现。
                     "summary": None if kind == MEMORY_KIND else (entry.get("summary") or entry.get("organization")),

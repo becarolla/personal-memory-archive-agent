@@ -1,5 +1,6 @@
 # 本地数据：不进入 Git
 data/
+project-bindings.json
 /OpenKnowledge/
 /integrations/openknowledge/node_modules/
 .personal-memory-archive-install.json

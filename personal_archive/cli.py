@@ -89,6 +89,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     project = sub.add_parser("project", help="内部项目记录")
     project_sub = project.add_subparsers(dest="project_command", required=True)
+    for name, help_text in (("bind", "登记内部项目授权、别名与限定文档"), ("checked", "确认已核对的文档检查点")):
+        project_sub.add_parser(name, help=help_text).add_argument("--file", required=True)
+    project_sub.add_parser("revoke", help="撤销持续记录授权").add_argument("--id", required=True)
+    project_sub.add_parser("watch", help="只读检查指定交接文档的变化").add_argument("--id")
     metric = project_sub.add_parser("metric", help="单独送审实测、目标、更正或撤销")
     metric.add_argument("--file", required=True)
     lookup = project_sub.add_parser("metric-show", help="按统计期和单位精确查询已审指标，默认只查实测")
@@ -102,6 +106,8 @@ def build_parser() -> argparse.ArgumentParser:
     access.add_argument("--status", choices=("available", "unavailable"), required=True)
     milestone = project_sub.add_parser("milestone", help="按项目和节点键记录已证实的重大进展")
     milestone.add_argument("--file", required=True, help="项目节点 JSON 文件；- 表示 stdin")
+    milestone.add_argument("--workspace", help="已获内部记录授权的项目绝对目录")
+    milestone.add_argument("--token", help="定期核对时使用 watch 返回的证据令牌")
     milestone.add_argument("--codex", action="store_true", help="Codex 的阶段收尾或结项同时提交项目经历候选")
 
     review = sub.add_parser("review", help="人工审核操作")
@@ -310,8 +316,16 @@ def _dispatch(args: argparse.Namespace) -> int:
         _print_json(result)
         return 0
 
+    if args.command == "project" and args.project_command in {"bind", "revoke", "watch", "checked"}:
+        from . import project_access
+        fn = getattr(project_access, args.project_command)
+        argument = _read_json(args.file) if args.project_command in {"bind", "checked"} else args.id
+        _print_json(fn(service.store, argument))
+        return 0
+
     if args.command == "project" and args.project_command == "milestone":
-        result = service.record_project_milestone(_read_json(args.file), codex=args.codex)
+        result = service.record_project_milestone(_read_json(args.file), codex=args.codex,
+                                                  workspace=args.workspace, token=args.token)
         _print_json(wiki.after_write(service.store, result))
         return 0
 
